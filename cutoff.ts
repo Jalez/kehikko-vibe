@@ -30,6 +30,9 @@ export interface CutOff {
 
 export const SUMMARY_CHARS = 90
 
+/** What the person's own words start with in what Kehikot types into a conversation (`typedMessages`): an answer from the Inbox is theirs, a module's report or another session's note (under `⟦…⟧` too) is not. */
+export const PERSON_FRAME = '\u27e6Your person via '
+
 /** Background work a record says was cut off. Vibe writes none. */
 export function cutOffs(_text: string): CutOff[] {
   return []

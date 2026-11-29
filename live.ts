@@ -19,7 +19,7 @@ import { contextOf, type Context } from './meter.ts'
 import { isKehikkoKey, kehikkoOf, placeKey, sortedParts, type Kehikko } from './place.ts'
 import { readSpace, type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, midTurn, type CutOff } from './cutoff.ts'
-import { PROGRAM, TELLS, folderOfRecord, headOf, home, learnSession, recordFile, sessionName, type Active, type ActiveStatus, type HookGroup, type Program, type Running, type State } from './program.ts'
+import { LABEL_CHARS, PROGRAM, TELLS, folderOfRecord, headOf, home, learnSession, learnedSession, recordFile, sessionName, type Active, type ActiveStatus, type HookGroup, type Program, type Running, type State } from './program.ts'
 import { PLACE_TOKEN, assign, attach, born, byToken, follow, homeOf, isDetached, markSession, markSessions, note, projectRoot, readPlaces, readSettings, recordedIds, sighted, stayDetached, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { GUARD_TIMEOUT, contextScriptIn, guardScriptIn, removeKit, sessionKit, sweepKits, writeHooks, writeNotes, writeUnguarded } from './skills.ts'
 import { WorkQueueLookup, askedProviders, type FindProviders } from './workQueue.ts'
@@ -2117,6 +2117,14 @@ export class Runs {
     return null
   }
 
+  /**
+   * The conversation an id stands for: the handle `start` answered (protocol 2.99.0) is its run's own
+   * id, and the conversation's is the one its program gave it. Any other id is itself.
+   */
+  sessionOf(asked: string): string {
+    return this.find(asked)?.settled ?? learnedSession(asked) ?? asked
+  }
+
   /** The sessions running now, oldest first. */
   sessions(): Run[] {
     return [...this.runs.values()].filter((run) => run.what === 'session').sort((a, b) => a.startedAt - b.startedAt)
@@ -2862,7 +2870,7 @@ export class Runs {
     }
     run.asked += 1
     const known = (await this.program.sessions(run.projectPath, [run.settled])).find((one) => one.id === run.settled)
-    const label = known?.label ?? ''
+    const label = this.titled(run.settled, known)
     if (run.place) {
       /* Started here: it belongs here from its first moment, with its token. */
       const written = born(run.projectPath, run.place, run.settled, run.token, { label, lastActive: known?.lastActive })
@@ -3612,6 +3620,31 @@ export class Runs {
     return true
   }
 
+  /** The titles of the tasks started here, by conversation (`entitle`). */
+  private readonly titles = new Map<string, string>()
+
+  /** A conversation's label: its program's, except that a task's title stands before its first prompt, the brief. */
+  titled(session: string, known: { label: string; firstPrompt?: string } | undefined): string {
+    const given = this.titles.get(session)
+    return given && (!known?.label || known.label === known.firstPrompt) ? given : (known?.label ?? '')
+  }
+
+  /** A task's title as its conversation's label, until its program gives it one of its own. */
+  private entitle(run: Run, title: string): void {
+    const said = title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, LABEL_CHARS)
+    if (!said || !run.settled) return
+    const session = run.settled
+    this.titles.set(session, said)
+    while (this.titles.size > 256) this.titles.delete(this.titles.keys().next().value!)
+    run.label = said
+    markSession(run.projectPath, session, (entry) => {
+      if (entry.label === said) return false
+      entry.label = said
+      return true
+    })
+    this.changed()
+  }
+
   /**
    * A NEW conversation for one of Kehikot's own tasks (protocol 2.88.0, `agent.tasks`): started the
    * way a place starts one (`start`, as an open with no session and nobody looking), filed under
@@ -3621,7 +3654,7 @@ export class Runs {
    * that is known within the wait, else the id this module opened it under (which `find` and the
    * page know it by while it runs). A brief that could not be typed ends the process: no task runs.
    */
-  async startTask(projectPath: string, place: NamedPlace, brief: string, waitMs = { ready: RESUME_READY_MS, settle: TASK_SETTLE_MS }, given?: string): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
+  async startTask(projectPath: string, place: NamedPlace, brief: string, waitMs = { ready: RESUME_READY_MS, settle: TASK_SETTLE_MS }, given?: string, title = ''): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
     const root = projectRoot(projectPath)
     if (!root.ok) return { ok: false, why: root.error }
     this.know(root.value)
@@ -3645,6 +3678,7 @@ export class Runs {
       await this.settle(run).catch(() => {})
       if (!run.settled) await pause()
     }
+    this.entitle(run, title)
     return { ok: true, session: run.settled ?? run.id }
   }
 

@@ -171,6 +171,8 @@ export interface Program {
   hooksFile(groups: readonly HookGroup[]): string
   /** What a status report's word means (status.ts): `working`, `blocked`, `done`, `error`; null for the rest. */
   signal(event: string): State | null
+  /** Enter right after a backslash is a new line of the prompt and sends nothing. Absent: it sends. */
+  escapedEnter?: true
   active(file: string, env?: NodeJS.ProcessEnv): Promise<Running>
 }
 

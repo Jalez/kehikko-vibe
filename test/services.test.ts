@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,7 +8,7 @@ import { SERVICES, candidatesIn, conversationsBringResult, conversationsFindResu
 import { Runs, headless, type Pty } from '../live.ts'
 import { MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
-import { PROGRAM, type Program, type Recorded } from '../program.ts'
+import { PROGRAM, learnSession, type Program, type Recorded } from '../program.ts'
 import { assign, homeOf, isDetached, readPlaces } from '../record.ts'
 import { BRING_PATH, FIND_PATH, START_PATH, bringConversation, findConversations, serviceDoor, type ServiceNeeds } from '../services.ts'
 import { soloSession } from '../src/app.tsx'
@@ -49,7 +49,7 @@ const record = (dir: string) => {
 /** Needs over the real program (its records in the scratch VIBE_HOME) and no run held. */
 const needs = (more: Partial<ServiceNeeds['runs']> = {}): ServiceNeeds => ({
   program: PROGRAM,
-  runs: { find: () => null, running: async () => ({ known: true, active: [] }), told: () => {}, startTask: async () => ({ ok: false, why: 'not here' }), ...more },
+  runs: { find: () => null, sessionOf: (asked) => asked, running: async () => ({ known: true, active: [] }), told: () => {}, startTask: async () => ({ ok: false, why: 'not here' }), ...more },
   vouch: async () => ({ ok: true }),
 })
 
@@ -140,6 +140,39 @@ describe('bring', () => {
     expect(homeOf(record(dir), A)).toBe(placeKey(named(REVIEW)))
   })
 
+  test('a move made while Vibe is asked is not overwritten', async () => {
+    const dir = project()
+    const racing: Program['sessions'] = async () => {
+      assign(dir, named(REVIEW), A)
+      return [{ id: A, label: '', firstPrompt: '', lastPrompt: '', prs: [], next: [], lastActive: 1 }]
+    }
+    const said = await bringConversation({ project: dir, session: A, to: WRITING, from: null }, { ...needs(), program: { ...PROGRAM, sessions: racing } })
+    expect(conversationsBringResult.parse(said.body)).toMatchObject({ outcome: 'elsewhere', place: REVIEW })
+    expect(homeOf(record(dir), A)).toBe(placeKey(named(REVIEW)))
+  })
+
+  test('the handle `start` answered stands for the conversation it started, after its run ended too', async () => {
+    const dir = project()
+    writeRollout(A, dir, [typed('Fix !4721')])
+    learnSession(D, A)
+    expect(taskWorld().runs.sessionOf(D)).toBe(A)
+    const said = await bringConversation({ project: dir, session: D, to: WRITING, from: null }, needs({ sessionOf: () => A }))
+    expect(conversationsBringResult.parse(said.body)).toMatchObject({ outcome: 'brought', place: WRITING })
+    expect(homeOf(record(dir), A)).toBe(placeKey(named(WRITING)))
+  })
+
+  test('why is clipped to what the host reads', async () => {
+    /* A record that cannot be read, in a folder with a long name: the sentence names it. */
+    const dir = join(project(), 'x'.repeat(200), 'y'.repeat(200), 'z'.repeat(200))
+    mkdirSync(join(dir, '.kehikot', 'vibe'), { recursive: true })
+    writeFileSync(join(dir, '.kehikot', 'vibe', 'places.json'), 'not json')
+    const read = readPlaces(dir)
+    expect(read.ok ? 0 : read.error.length).toBeGreaterThan(400)
+    const said = await bringConversation({ project: dir, session: A, to: WRITING, from: null }, needs())
+    expect(said.body).toMatchObject({ outcome: 'declined' })
+    expect(conversationsBringResult.safeParse(said.body).success).toBe(true)
+  })
+
   test('a conversation this module holds the terminal of gains the place at once', async () => {
     const dir = project()
     writeRollout(A, dir, [typed('Fix !4721')])
@@ -218,7 +251,7 @@ describe('start', () => {
   test('a new Vibe conversation in the project, the brief typed in at its prompt, filed under the place', async () => {
     const dir = project()
     const w = taskWorld()
-    const started = w.runs.startTask(dir, named(WRITING), 'Review !4721 and say what is left.', { ready: 5_000, settle: 5_000 })
+    const started = w.runs.startTask(dir, named(WRITING), 'Review !4721 and say what is left.', { ready: 5_000, settle: 5_000 }, undefined, 'Review it')
     await tick()
     expect(w.ptys).toHaveLength(1)
     /* A new conversation: no --resume, and the brief is not on its command line. */
@@ -228,10 +261,20 @@ describe('start', () => {
     await tick(150)
     expect(w.ptys[0]!.typed.join('')).toContain('Review !4721 and say what is left.')
     /* Vibe records it once spoken to. */
-    w.held.set(dir, [{ id: A, label: 'Review !4721', lastActive: Date.now() }])
+    w.held.set(dir, [{ id: A, label: 'Review !4721', firstPrompt: 'Review !4721', lastActive: Date.now() }])
     const answer = await started
     expect(answer).toEqual({ ok: true, session: A })
     expect(homeOf(record(dir), A)).toBe(placeKey(named(WRITING)))
+    /* Its title is its label, kept over its first prompt, the brief. */
+    expect(record(dir).sessions[A]!.label).toBe('Review it')
+    await w.runs.settle(w.runs.find(A)!)
+    expect(record(dir).sessions[A]!.label).toBe('Review it')
+    expect(w.runs.titled(A, { label: 'Own title', firstPrompt: 'Review !4721' })).toBe('Own title')
+    /* Its run's own id stands for the conversation its program gave it. */
+    const held = w.runs.find(A)!
+    held.settled = B
+    expect(w.runs.sessionOf(A)).toBe(B)
+    held.settled = A
     /* Its view on its own (`/app?session=…`) knows where it is without a host's greeting. */
     expect(await w.runs.standaloneOf(A)).toMatchObject({ projectPath: dir, session: A, place: { epic: 'thesis', parts: ['methods'], kehikko: { key: 'k1a2b3c4' } } })
     w.runs.endAll()
@@ -256,7 +299,7 @@ describe('start', () => {
       return Response.json({ ok: true, data: { outcome: 'told', why: '' } })
     }) as unknown as typeof globalThis.fetch
     const door = serviceDoor({
-      ...needs({ startTask: async (...args) => (asked.push(args.slice(0, 3)), { ok: true, session: A }) }),
+      ...needs({ startTask: async (...args) => (asked.push([...args.slice(0, 3), args[5]]), { ok: true, session: A }) }),
       program: { ...PROGRAM, find: () => ({ file: '/fake/bin/vibe', looked: [], usual: [] }), newId: () => B },
       report: { env: { KEHIKOT_HOST: 'http://127.0.0.1:4170' }, fetch, log: () => {} },
     })
@@ -264,7 +307,7 @@ describe('start', () => {
     expect(response!.status).toBe(200)
     expect(await response!.json()).toEqual({ outcome: 'started', session: B, why: '', pending: true })
     expect(await report).toEqual({ session: B, conversation: A, outcome: 'started', why: '' })
-    expect(asked).toEqual([[dir, { epic: null, parts: [], kehikko: null }, 'Do it.']])
+    expect(asked).toEqual([[dir, { epic: null, parts: [], kehikko: null }, 'Do it.', 'Adopt !4721']])
   })
 
   test('the route declines at once when Vibe is not installed', async () => {

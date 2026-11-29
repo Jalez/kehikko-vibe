@@ -1,5 +1,6 @@
 import {
   CONVERSATION_MATCHES,
+  LIMITS,
   agentTaskStartParams,
   conversationsBringParams,
   conversationsFindParams,
@@ -51,7 +52,7 @@ export const START_PATH = '/api/tasks/start'
 /** What the services need, so a test can stand each in. */
 export interface ServiceNeeds {
   program: Program
-  runs: Pick<Runs, 'find' | 'running' | 'told' | 'startTask'>
+  runs: Pick<Runs, 'find' | 'running' | 'told' | 'startTask' | 'sessionOf'>
   vouch: (headers: Headers) => Promise<{ ok: true } | { ok: false; why: string }>
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
   report?: { env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (line: string) => void }
@@ -141,14 +142,18 @@ export async function bringConversation(raw: unknown, needs: ServiceNeeds): Prom
   if (!root.ok) return { status: 400, body: { ok: false, error: root.error } }
   const project = root.value
   const held = needs.runs.find(asked.session)
-  const id = held && !held.ended ? (held.settled ?? null) : asked.session
-  const answer = (outcome: ConversationsBringResult['outcome'], place: ConversationPlace | null, why = '', resumed = false): { status: number; body: ConversationsBringResult } => ({ status: 200, body: { outcome, place, resumed, why } })
+  /* A handle `start` answered (protocol 2.99.0) stands for the conversation it started, its run ended or not. */
+  const id = held && !held.ended ? (held.settled ?? null) : needs.runs.sessionOf(asked.session)
+  const answer = (outcome: ConversationsBringResult['outcome'], place: ConversationPlace | null, why = '', resumed = false): { status: number; body: ConversationsBringResult } => ({ status: 200, body: { outcome, place, resumed, why: why.slice(0, LIMITS.REASON) } })
   if (!id || !needs.program.isId(id)) return answer('no-such-session', null, 'Vibe has not recorded that conversation.')
   const read = readPlaces(project)
   if (!read.ok) return answer('declined', null, read.error)
   const known = Object.hasOwn(read.value.sessions, id) || (await needs.program.sessions(project, [id])).some((one) => one.id === id)
   if (!known) return answer('no-such-session', null, 'No Vibe conversation by that id is known in this project.')
-  const now = filedAt(read.value, id)
+  /* Read again right before the write, with nothing awaited between the compare and the set. */
+  const fresh = readPlaces(project)
+  if (!fresh.ok) return answer('declined', null, fresh.error)
+  const now = filedAt(fresh.value, id)
   const fromKey = asked.from ? placeKey(namedPlace(asked.from)) : null
   if (now.key !== fromKey) return answer('elsewhere', now.place, now.key ? 'It is filed under another place.' : 'It is filed under no place.')
   const toKey = asked.to ? placeKey(namedPlace(asked.to)) : null
@@ -182,7 +187,7 @@ export async function startTask(raw: unknown, needs: ServiceNeeds): Promise<{ st
   const body = acceptTask(
     id,
     async () => {
-      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id)
+      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id, asked.title)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: started.why.slice(0, 400) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`vibe: ${line}`)) },

@@ -270,6 +270,11 @@ describe('start', () => {
     await w.runs.settle(w.runs.find(A)!)
     expect(record(dir).sessions[A]!.label).toBe('Review it')
     expect(w.runs.titled(A, { label: 'Own title', firstPrompt: 'Review !4721' })).toBe('Own title')
+    /* Its run's own id stands for the conversation its program gave it. */
+    const held = w.runs.find(A)!
+    held.settled = B
+    expect(w.runs.sessionOf(A)).toBe(B)
+    held.settled = A
     /* Its view on its own (`/app?session=…`) knows where it is without a host's greeting. */
     expect(await w.runs.standaloneOf(A)).toMatchObject({ projectPath: dir, session: A, place: { epic: 'thesis', parts: ['methods'], kehikko: { key: 'k1a2b3c4' } } })
     w.runs.endAll()

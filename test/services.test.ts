@@ -8,7 +8,7 @@ import { SERVICES, candidatesIn, conversationsBringResult, conversationsFindResu
 import { Runs, headless, type Pty } from '../live.ts'
 import { MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
-import { PROGRAM, learnSession, type Program, type Recorded } from '../program.ts'
+import { PROGRAM, briefArg, learnSession, type Program, type Recorded } from '../program.ts'
 import { assign, homeOf, isDetached, readPlaces } from '../record.ts'
 import { BRING_PATH, FIND_PATH, START_PATH, bringConversation, findConversations, serviceDoor, type ServiceNeeds } from '../services.ts'
 import { soloSession } from '../src/app.tsx'
@@ -248,18 +248,18 @@ const IDLE = '\u001b]7501;state=idle:app=vibe\u001b\\'
 const tick = (ms = 20) => new Promise((done) => setTimeout(done, ms))
 
 describe('start', () => {
-  test('a new Vibe conversation in the project, the brief typed in at its prompt, filed under the place', async () => {
+  test('a new Vibe conversation in the project, the brief its first prompt, filed under the place', async () => {
     const dir = project()
     const w = taskWorld()
-    const started = w.runs.startTask(dir, named(WRITING), 'Review !4721 and say what is left.', { ready: 5_000, settle: 5_000 }, undefined, 'Review it')
+    const started = w.runs.startTask(dir, named(WRITING), 'Review !4721 and say what is left.', 5_000, undefined, 'Review it')
     await tick()
     expect(w.ptys).toHaveLength(1)
-    /* A new conversation: no --resume, and the brief is not on its command line. */
-    expect(w.ptys[0]!.args).not.toContain('--resume')
-    expect(w.ptys[0]!.args.join(' ')).not.toContain('Review')
+    /* A new conversation: no --resume, and the brief is its first prompt. */
+    expect(w.ptys[0]!.args).toEqual(['Review !4721 and say what is left.'])
     w.ptys[0]!.says(IDLE)
-    await tick(150)
-    expect(w.ptys[0]!.typed.join('')).toContain('Review !4721 and say what is left.')
+    await tick(400)
+    /* Nothing is typed for it, at its prompt or anywhere else. */
+    expect(w.ptys[0]!.typed).toEqual([])
     /* Vibe records it once spoken to. */
     w.held.set(dir, [{ id: A, label: 'Review !4721', firstPrompt: 'Review !4721', lastActive: Date.now() }])
     const answer = await started
@@ -280,13 +280,22 @@ describe('start', () => {
     w.runs.endAll()
   })
 
-  test('a Vibe that never comes to its prompt is ended, and no task runs', async () => {
+  test('a Vibe that does not say it took the brief is reported failed, in words, and runs on for the person', async () => {
     const dir = project()
     const w = taskWorld()
-    const answer = await w.runs.startTask(dir, named(WRITING), 'Review !4721.', { ready: 300, settle: 300 })
-    expect(answer.ok).toBe(false)
-    expect(w.ptys[0]!.killed).toBe(true)
-    expect(w.ptys[0]!.typed.join('')).not.toContain('Review')
+    const answer = await w.runs.startTask(dir, named(WRITING), 'Review !4721.', 300, B)
+    expect(answer).toMatchObject({ ok: false, why: expect.stringMatching(/has not said that it took the task/) })
+    expect(w.ptys[0]!.killed).toBe(false)
+    expect(w.runs.find(B)?.ended).toBe(false)
+    expect(w.ptys[0]!.typed).toEqual([])
+    w.runs.endAll()
+  })
+
+  test('a brief is one positional prompt, never read as a flag or a command', () => {
+    expect(PROGRAM.fresh(A, undefined, 'say hi')).toEqual(['say hi'])
+    expect(PROGRAM.fresh(A)).toEqual([])
+    expect(briefArg('--trust')).toBe('Task: --trust')
+    expect(briefArg('update')).toBe('Task: update')
   })
 
   test('the route accepts at once, then starts it, the project level for a null place (protocol 2.99.0)', async () => {

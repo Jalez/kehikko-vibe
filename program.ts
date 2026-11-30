@@ -33,9 +33,10 @@ import { personEnv } from 'kehikot-module-protocol/serve'
  *
  * ## What is never here
  *
- * A prompt of anybody's but the person's: the person types. The one sentence this module ever
- * sends is its own, fixed, to a conversation a restart cut off mid-turn, when the person opens it
- * again, behind a setting they can turn off (`RESUME_LINE` in live.ts). And no flag that widens
+ * A prompt of anybody's but the person's: the person types. What this module sends by itself is its
+ * own fixed sentence to a conversation a restart cut off mid-turn, when the person opens it again,
+ * behind a setting they can turn off (`RESUME_LINE` in live.ts), and the brief of a task Kehikot
+ * starts (`startTask`), as the first prompt of the conversation started for it. And no flag that widens
  * what the program may do: never `--auto-approve`/`--yolo`, never `--trust`. A session opened here
  * has exactly the permissions `vibe` would have in any terminal in that folder, with the agent the
  * person chose in Settings (`--agent`, never `auto-approve`).
@@ -43,7 +44,7 @@ import { personEnv } from 'kehikot-module-protocol/serve'
  * ## Every command line this module ever runs, and it is the whole list
  *
  *     vibe --help                                      once per binary: which flags it has
- *     vibe --add-dir <kit> [--agent <a>]               a new session
+ *     vibe [<brief>] --add-dir <kit> [--agent <a>]     a new session
  *     vibe --resume <id> [<line>] --add-dir <kit> …    a session nothing else holds
  *
  * Everything per run rides on two of Vibe's own mechanisms, and `~/.vibe` is never written:
@@ -157,7 +158,7 @@ export interface Program {
   supports(file: string): Promise<Able>
   newId(): string
   isId(id: string): boolean
-  fresh(id: string, name?: string): string[]
+  fresh(id: string, name?: string, said?: string): string[]
   resume(id: string, name?: string, line?: string): string[]
   settled(projectPath: string, id: string, since: number): Promise<string | null>
   sessions(projectPath: string, also?: readonly string[]): Promise<Recorded[]>
@@ -747,7 +748,17 @@ async function active(_file: string, env: NodeJS.ProcessEnv = process.env): Prom
  * app-server) as a child of the terminal program, with nothing that outlives it. The next open of
  * its place resumes it by id.
  */
-const fresh = (): string[] => []
+const fresh = (_id?: string, _name?: string, said?: string): string[] => (said && said.trim() ? [briefArg(said)] : [])
+
+/**
+ * A first prompt as the one positional argument `vibe [INITIAL_PROMPT]` takes. One that starts with a
+ * dash would be read as an option and a single word as one of Vibe's commands (`mcp`, `config`,
+ * `update`), so each is led by a word instead.
+ */
+export function briefArg(said: string): string {
+  const text = said.trim()
+  return text.startsWith('-') || /^\S+$/.test(text) ? `Task: ${text}` : text
+}
 
 /** A recorded session, with a sentence of this module's own as its first prompt when there is one. */
 const resume = (id: string, _name?: string, said?: string): string[] => {

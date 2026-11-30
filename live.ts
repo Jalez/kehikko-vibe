@@ -299,8 +299,13 @@ const ENTER_AFTER = 250
 const ASLEEP_FOR = 24 * 60 * 60_000
 /** How long a session resumed for a message is given to come to its prompt before what came is typed. */
 const RESUME_READY_MS = 60_000
-/** How long a task's start waits for Vibe to record the new conversation, so its own id can be answered. */
-const TASK_SETTLE_MS = 20_000
+/**
+ * How long a task's start waits for Vibe to take the brief. Two minutes, over the minute and 20 s its two
+ * steps had: a computer full of builds takes Vibe and its back end long to boot, and a start called failed
+ * too early is started again while the first one works. Still bounded, for somebody is to be told that
+ * Vibe asks something, and far under the hour the host keeps a task for its report.
+ */
+export const TASK_SETTLE_MS = 120_000
 /**
  * How long after a line is sent a report of the prompt from BEFORE it still counts, when nothing has
  * been reported since. Vibe 3.0.4 reports only a change (`take_program_report` keeps the last one),
@@ -429,6 +434,11 @@ export type Opening =
       unwatched?: true
       cols: number
       rows: number
+      /**
+       * Its first prompt: only for a new conversation the HOST asked for (`startTask`, `agent.tasks`).
+       * Never read off a socket: the opening frame has no field for it (`opening`).
+       */
+      brief?: string
     }
 
 const size = (raw: unknown, least: number, most: number, otherwise: number) => {
@@ -577,6 +587,10 @@ export interface Run {
   label: string
   /** How many times the program has been asked what this session is called. Bounded: some never have a first prompt. */
   asked: number
+  /** Started with a task's brief on its command line (`Opening.brief`): Vibe holds it until it sends it, and it ends with the process. */
+  briefed?: true
+  /** That task's title: its conversation's label once Vibe names it (`settle`). */
+  title?: string
   /** Whether a person has typed anything into it. The emulator's own replies do not count (see `input.ts`). */
   touched: boolean
   /** When the program last printed, a person last typed, or the last person looked away: what `QUIET_REST` counts from when nothing is known. */
@@ -2065,7 +2079,7 @@ export class Runs {
     return true
   }
 
-  /** Text typed at a run's prompt as one bracketed paste, then Enter a moment later: a message (`deliver`), a task's brief (`startTask`). */
+  /** Text typed at a run's prompt as one bracketed paste, then Enter a moment later: a message (`deliver`). */
   private typeInto(run: Run, text: string): void {
     const now = this.now()
     run.prompt = { chars: 0, sentAt: now + ENTER_AFTER }
@@ -2771,7 +2785,7 @@ export class Runs {
       }
     }
     const args = [
-      ...(settled ? this.program.resume(settled, undefined, line) : this.program.fresh(id)),
+      ...(settled ? this.program.resume(settled, undefined, line) : this.program.fresh(id, undefined, asked.brief)),
       /* The session's own folder: its skills, hooks and notes (skills.ts). */
       ...(kit ? ['--add-dir', kit.dir] : []),
       /* The project's own choice of agent (settings.ts): never auto-approve. */
@@ -2858,6 +2872,7 @@ export class Runs {
       statusAt: this.now(),
       idleAt: 0,
       prompt: emptyPrompt(),
+      ...(!settled && asked.brief ? { briefed: true as const } : {}),
     }
     this.runs.set(id, run)
     this.keepWatching()
@@ -2956,6 +2971,8 @@ export class Runs {
       for (const viewer of run.viewers) viewer.say({ exists: true, session: run.settled })
     }
     run.asked += 1
+    if (run.title) this.entitle(run.settled, run.title)
+    delete run.title
     const known = (await this.program.sessions(run.projectPath, [run.settled])).find((one) => one.id === run.settled)
     const label = this.titled(run.settled, known)
     if (run.place) {
@@ -3563,6 +3580,8 @@ export class Runs {
          session that is done: putting it away would kill that work. It goes on being kept until the
          program says otherwise — its next turn ends with the count — or a person ends it. */
       if (run.background > 0) continue
+      /* A task's conversation that has not taken its brief is asking the person something first: ended, the brief goes with it. */
+      if (run.briefed && !hadTurn(run)) continue
       const finished = run.state === 'finished'
       const quietFor = this.now() - (finished ? Math.max(run.stateSince, run.attendedAt) : run.stirredAt)
       if (quietFor < this.quiet) continue
@@ -3580,7 +3599,8 @@ export class Runs {
     run.viewers.delete(viewer)
     run.joining.delete(viewer)
     if (run.looking.delete(viewer) && run.looking.size === 0) this.left(run)
-    if (run.what !== 'session' || run.ended || run.viewers.size + run.joining.size > 0 || run.touched || run.settled || run.idle) return
+    /* Never one started with a task's brief: it holds that, whether or not it has been recorded yet. */
+    if (run.what !== 'session' || run.ended || run.viewers.size + run.joining.size > 0 || run.touched || run.settled || run.briefed || run.idle) return
     run.idle = setTimeout(() => {
       run.idle = null
       if (run.ended || run.viewers.size + run.joining.size > 0 || run.touched) return
@@ -3787,56 +3807,50 @@ export class Runs {
   }
 
   /** A task's title as its conversation's label, until its program gives it one of its own. */
-  private entitle(run: Run, title: string): void {
+  private entitle(session: string, title: string): void {
     const said = title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, LABEL_CHARS)
-    if (!said || !run.settled) return
-    const session = run.settled
+    if (!said) return
     this.titles.set(session, said)
     while (this.titles.size > 256) this.titles.delete(this.titles.keys().next().value!)
-    run.label = said
-    markSession(run.projectPath, session, (entry) => {
-      if (entry.label === said) return false
-      entry.label = said
-      return true
-    })
-    this.changed()
   }
 
   /**
    * A NEW conversation for one of Kehikot's own tasks (protocol 2.88.0, `agent.tasks`): started the
    * way a place starts one (`start`, as an open with no session and nobody looking), filed under
-   * `place` by itself once Vibe records it (`settle` → `born`), and fed `brief` as its first prompt —
-   * typed in at its prompt the way a message is (`typeInto`), once Vibe says it is there. Vibe takes
-   * no session id at start, so the id answered is the one it records the conversation under when
-   * that is known within the wait, else the id this module opened it under (which `find` and the
-   * page know it by while it runs). A brief that could not be typed ends the process: no task runs.
+   * `place` by itself once Vibe records it (`settle` → `born`), and fed `brief` as its first prompt.
+   * Vibe takes no session id at start, so the id answered is the one it records the conversation under
+   * when that is known, else the id this module opened it under (which `find` and the page know it by
+   * while it runs).
+   *
+   * The brief is the first prompt on the command line (`briefArg`), which Vibe holds through whatever it
+   * asks first — whether to trust the folder, an API key — and sends once when it is ready. Nothing is
+   * typed: `idle` does not say Vibe is at an empty prompt, only that no turn, approval or question of its
+   * tool is up (README, "A task's first prompt"), and the Enter after a brief would answer the trust gate
+   * with "Trust folder". It has the brief when Vibe reports a turn or a conversation of it is recorded
+   * (`hadTurn`). One that has not within the wait is a failure, in words, and goes on running for the
+   * person; one that ends first takes the brief with it.
    */
-  async startTask(projectPath: string, place: NamedPlace, brief: string, waitMs = { ready: RESUME_READY_MS, settle: TASK_SETTLE_MS }, given?: string, title = ''): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
+  async startTask(projectPath: string, place: NamedPlace, brief: string, wait = TASK_SETTLE_MS, given?: string, title = ''): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
     const root = projectRoot(projectPath)
     if (!root.ok) return { ok: false, why: root.error }
     this.know(root.value)
     /* The id `start` already answered (protocol 2.99.0): the run is found by it from the start. */
     const id = given ?? this.program.newId()
-    const run = await this.start(root.value, id, { what: 'session', projectPath: root.value, projectId: projectIdAt(root.value), place, session: null, unwatched: true, cols: 120, rows: 40 })
+    const run = await this.start(root.value, id, { what: 'session', projectPath: root.value, projectId: projectIdAt(root.value), place, session: null, unwatched: true, cols: 120, rows: 40, brief })
     if ('code' in run) return { ok: false, why: run.why }
-    /* Typed into on the person's behalf: never the untouched run a look opened (`UNTOUCHED_GRACE`). */
-    run.touched = true
-    const pause = () => new Promise((done) => setTimeout(done, 100))
-    const readyBy = Date.now() + waitMs.ready
-    while (!run.ended && !(run.status === 'idle' && run.prompt.chars === 0) && Date.now() < readyBy) await pause()
-    if (run.ended || run.status !== 'idle' || run.prompt.chars > 0) {
-      if (!run.ended) kill(run.pty)
-      return { ok: false, why: `${this.program.name} did not come to its prompt, so the brief was not given and nothing runs.` }
-    }
-    this.typeInto(run, brief)
-    this.log(`vibe: a task was started in ${root.value} (${id}); its brief was typed in at its prompt`)
-    const settleBy = Date.now() + waitMs.settle
-    while (!run.ended && !run.settled && Date.now() < settleBy) {
+    run.title = title
+    this.log(`vibe: a task was started in ${root.value} (${id}) with its brief as its first prompt`)
+    const until = this.now() + wait
+    for (;;) {
+      const ended = run.ended
       await this.settle(run).catch(() => {})
-      if (!run.settled) await pause()
+      if (hadTurn(run)) return { ok: true, session: run.settled ?? run.id }
+      if (ended) return { ok: false, why: `${this.program.name} ended before it took the task. Start the task again.` }
+      if (this.now() >= until) break
+      await new Promise((done) => setTimeout(done, 100))
     }
-    this.entitle(run, title)
-    return { ok: true, session: run.settled ?? run.id }
+    this.log(`vibe: ${id} has not said within ${Math.round(wait / 1000)} s that it took its task`)
+    return { ok: false, why: `${this.program.name} has not said that it took the task. It may be asking you something first, such as whether to trust this folder: open the conversation and answer it, and the task is then given, once. If it is working there already, it has it. If it ends first, start the task again.` }
   }
 
   /**

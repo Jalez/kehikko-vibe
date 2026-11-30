@@ -252,7 +252,8 @@ describe('start', () => {
     const dir = project()
     const w = taskWorld()
     const started = w.runs.startTask(dir, named(WRITING), 'Review !4721 and say what is left.', 5_000, undefined, 'Review it')
-    await tick()
+    /* However long it takes to be started: on a busy machine, longer than a tick. */
+    while (!w.ptys[0]) await tick(5)
     expect(w.ptys).toHaveLength(1)
     /* A new conversation: no --resume, and the brief is its first prompt. */
     expect(w.ptys[0]!.args).toEqual(['Review !4721 and say what is left.'])

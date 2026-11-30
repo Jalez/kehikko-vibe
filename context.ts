@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { checkToolCall, checkoutOf } from 'kehikot-module-protocol/serve'
-import { CLI_TOOLS, doorCarriesPlace, guardSays, toolReading, researchLine, sessionNotes, subagentNotes, type NotesPlace, type NotesTold, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
+import { NOTICE_LIMITS, type BoardTold, CLI_TOOLS, doorCarriesPlace, guardSays, toolReading, researchLine, sessionNotes, subagentNotes, type NotesPlace, type NotesTold, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
 
 import type { DoorsAsked, HostPlace } from './doorConfig.ts'
 import { ID } from './manifest.ts'
@@ -136,7 +136,7 @@ export const RESEARCH_LINE = researchLine(SELF)
 
 export function readTold(file: string): Told | null {
   try {
-    const said = JSON.parse(readFileSync(file, 'utf8')) as { key?: unknown; version?: unknown; modules?: unknown; absent?: unknown; names?: unknown; said?: unknown; kehikkoSkills?: unknown; lines?: unknown; act?: unknown; versions?: unknown; host?: unknown }
+    const said = JSON.parse(readFileSync(file, 'utf8')) as { key?: unknown; version?: unknown; modules?: unknown; absent?: unknown; names?: unknown; said?: unknown; kehikkoSkills?: unknown; lines?: unknown; act?: unknown; versions?: unknown; host?: unknown; board?: unknown }
     const ids = (list: unknown): string[] | null => (Array.isArray(list) ? list.filter((one): one is string => typeof one === 'string') : null)
     const names = said.names && typeof said.names === 'object' && !Array.isArray(said.names) ? Object.fromEntries(Object.entries(said.names).filter((pair): pair is [string, string] => typeof pair[1] === 'string')) : undefined
     return {
@@ -152,6 +152,8 @@ export function readTold(file: string): Told | null {
       ...(typeof said.act === 'boolean' ? { act: said.act } : {}),
       ...(marks(said.versions) ? { versions: marks(said.versions)! } : {}),
       ...(typeof said.host === 'string' ? { host: said.host } : {}),
+      /* What it was told of the notice board (protocol 2.114.0): kept, or the whole board is said again at every prompt. */
+      ...(boardToldOf(said.board) ? { board: boardToldOf(said.board)! } : {}),
       ...(saidOf(said.said) ? { said: saidOf(said.said)! } : {}),
     }
   } catch {
@@ -163,6 +165,17 @@ export function readTold(file: string): Told | null {
 function marks(raw: unknown): Record<string, string> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   return Object.fromEntries(Object.entries(raw).filter((pair): pair is [string, string] => typeof pair[1] === 'string').slice(0, 64))
+}
+
+/** What a conversation was told of the notice board (the protocol's `BoardTold`): each notice's `rev` by id, the overlaps, the notices it was warned of. Null when none was kept. */
+export function boardToldOf(raw: unknown): BoardTold | null {
+  const it = raw as { notices?: unknown; overlaps?: unknown; warned?: unknown } | null
+  if (!it || typeof it !== 'object' || !it.notices || typeof it.notices !== 'object' || Array.isArray(it.notices)) return null
+  return {
+    notices: Object.fromEntries(Object.entries(it.notices).filter((pair): pair is [string, number] => Number.isInteger(pair[1]))),
+    overlaps: Array.isArray(it.overlaps) ? it.overlaps.filter((one): one is string => typeof one === 'string') : [],
+    warned: Array.isArray(it.warned) ? it.warned.filter((one): one is number => Number.isInteger(one) && one >= 1).slice(-NOTICE_LIMITS.WARNED) : [],
+  }
 }
 
 const text = (one: unknown): { at: number; text: string } | null => {
@@ -264,11 +277,15 @@ function whereNow(projectPath: string, started: Started, session: string | null)
   return { place, kehikko }
 }
 
-/** Where a conversation belongs now, and what the host says of that place: what both kinds of notes are made of. */
+/**
+ * Where a conversation belongs now, and what the host says of that place: what both kinds of notes are
+ * made of. `messages`: whether these notes are read, so that the host hands the unread messages and the
+ * notice board, which count as said once handed.
+ */
 async function placed(projectPath: string, started: Started, session: string | null, token: string, needs: ContextNeeds, messages = true): Promise<{ input: Parameters<typeof sessionNotes>[0] } > {
   const { place, kehikko } = whereNow(projectPath, started, session)
   const key = place ? placeKey(place) : null
-  const answer = place ? await needs.host({ projectPath, projectId: started.projectId, token, kehikko, messages }).catch(() => null) : null
+  const answer = place ? await needs.host({ projectPath, projectId: started.projectId, token, kehikko, messages, notices: messages }).catch(() => null) : null
   /* The guards of the modules placed there (protocol 2.61.0), for the pre-tool hook: kept fresh at every ask. */
   if (answer) needs.keepGuards?.(token, answer.guards ?? [])
   const hostDoor = answer?.doors.find((door) => door.module === 'kehikko')?.name ?? null
@@ -297,6 +314,8 @@ async function placed(projectPath: string, started: Started, session: string | n
       kehikkoSkills: place?.kehikko && !kehikko ? null : (answer?.kehikkoSkills ?? null),
       /* Kehikot's own changes for agents (protocol 2.62.0); each module's are on it in `modules`. Said once after an update. */
       host: answer?.host ?? null,
+      /* The project's notice board (protocol 2.114.0): what other sessions and the person say is true there now, quoted, to read. Whole at a start, then each change once. */
+      board: answer?.notices ?? null,
       holds: kit ? heldSkills(kitSkills(kit)) : null,
       ...(kit ? {} : { loadsKehikkoSkills: false }),
     },
@@ -324,7 +343,7 @@ export async function startText(asked: { session: string | null; token: string |
   if (!started) return null
   const root = projectRoot(started.projectPath)
   if (!root.ok) return null
-  /* Messages are handed (and counted delivered) only for a new conversation, which reads this; a resumed one does not. */
+  /* Messages and the notice board are handed (and counted as said) only for a new conversation, which reads this; a resumed one does not. */
   const { input } = await placed(root.value, started, session && needs.program.isId(session) ? session : null, token, needs, asked.record)
   const notes = sessionNotes(input, 'start', null)
   if (notes.text === null) return null
@@ -365,8 +384,8 @@ export async function context(asked: { event: string; session: string; token: st
   const said: Said = notes.kind === 'start' || !told?.said ? { start: { at, text }, changes: [] } : { start: told.said.start, changes: [...told.said.changes, { at, text }].slice(-SAID_CHANGES) }
   writeTold(file, { ...notes.told, said })
   /* For a /clear: the session made next reads its folder's AGENTS.md again. */
-  /* Without the messages: they were said once, at this prompt, and a /clear must not say them again. */
-  const whole = sessionNotes({ ...input, messages: null, messagesMore: 0 }, 'start', null).text
+  /* Without the messages, and what its work met on the board: they were said once, at this prompt, and a /clear must not say them again. */
+  const whole = sessionNotes({ ...input, messages: null, messagesMore: 0, board: input.board ? { ...input.board, met: [] } : null }, 'start', null).text
   if (whole !== null) writeNotes(needs.kitOf?.(token) ?? null, withSkills(whole, token, needs))
   return { hook_specific_output: { additional_context: note ? `${text}\n\n${note}` : text } }
 }
@@ -520,13 +539,14 @@ export async function guard(asked: { session: string; token: string | null; inpu
   const started = needs.startedOf(token)
   const root = started ? projectRoot(started.projectPath) : null
   const where = started && root?.ok ? { projectPath: root.value, ...whereNow(root.value, started, session) } : null
-  const ask = () => (started && where?.place ? needs.host({ projectPath: where.projectPath, projectId: started.projectId, token, kehikko: where.kehikko, messages: false }).catch(() => null) : Promise.resolve(null))
+  /* `notices`: only for a subagent's notes, which say the board. A guard lookup says none, so it asks for none. */
+  const ask = (notices: boolean) => (started && where?.place ? needs.host({ projectPath: where.projectPath, projectId: started.projectId, token, kehikko: where.kehikko, messages: false, ...(notices ? { notices } : {}) }).catch(() => null) : Promise.resolve(null))
   const now = needs.now?.() ?? Date.now()
   const kept = needs.keptGuards(token)
 
   if (tool.name === GUARD_TOOLS.spawn) {
     if (!where?.place) return null
-    const answer = await ask()
+    const answer = await ask(true)
     /* The host did not answer (Kehikot restarting) and nothing was kept: the subagent cannot be told what holds its commands yet. guard.sh asks again. */
     if (!answer && !kept) return UNKNOWN
     if (answer) needs.keepGuards(token, answer.guards ?? [])
@@ -544,6 +564,8 @@ export async function guard(asked: { session: string; token: string | null; inpu
         kehikkoSkills: unread ? null : (answer?.kehikkoSkills ?? null),
         /* Kehikot's own changes for agents (protocol 2.62.0), told to a subagent as to its session. */
         host: answer?.host ?? null,
+        /* The project's notice board (protocol 2.114.0): a subagent edits files too. Nothing is kept as told. */
+        board: answer?.notices ?? null,
         ...(kit ? {} : { loadsKehikkoSkills: false }),
       },
       guards,
@@ -555,7 +577,7 @@ export async function guard(asked: { session: string; token: string | null; inpu
 
   let guards = kept && now - kept.at < GUARDS_FRESH_MS ? kept.guards : null
   if (guards === null) {
-    const answer = await ask()
+    const answer = await ask(false)
     /* The session has a place, the host did not answer (Kehikot restarting) and nothing was kept: not known, so not "no guards". guard.sh asks again. */
     if (where?.place && !answer && !kept) return UNKNOWN
     /* No answer: the last guards heard stand, for a conversation that still belongs somewhere. */

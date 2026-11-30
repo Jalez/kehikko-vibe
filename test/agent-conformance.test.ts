@@ -118,7 +118,7 @@ test('meets the agent-module conformance', async () => {
       start: startThroughTheDoor,
       program: async (behaviour) => standIn(behaviour),
     },
-    /* A started task is reported once Vibe names its conversation, or after TASK_SETTLE_MS (20 s). */
+    /* A started task is reported once Vibe has taken its brief: here, as soon as it booted or ended. */
     reportWithinMs: 30_000,
   })
 }, 90_000)

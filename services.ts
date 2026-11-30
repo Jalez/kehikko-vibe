@@ -171,8 +171,8 @@ export async function bringConversation(raw: unknown, needs: ServiceNeeds): Prom
  * `start`: a new Vibe conversation in the project, fed the brief, filed under the place (null: the
  * project's own level). Answered at once (protocol 2.99.0): declined when the folder is no project or
  * Vibe is not installed, else ACCEPTED under the id its run will have, and Vibe is started after the
- * answer — it boots, comes to its prompt (up to a minute), is typed the brief and names its
- * conversation, which was longer than the host waits: the person was told Vibe did not answer while the
+ * answer — it boots and is waited for until it has taken the brief (`TASK_SETTLE_MS`), longer than
+ * the host waits: the person was told Vibe did not answer while the
  * conversation started anyway. What it came to goes to the host as `tasks.report`, said in the Inbox.
  */
 export async function startTask(raw: unknown, needs: ServiceNeeds): Promise<{ status: number; body: AgentTaskStartResult | { ok: false; error: string } }> {

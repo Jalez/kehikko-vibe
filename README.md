@@ -219,7 +219,8 @@ say it again, and `read_messages` keeps it as history.
 
 - It never sends a prompt of anybody's. Its one sentence goes, once, to a conversation a restart cut
   off, behind the person's setting; and `/compact` or `/clear` on a person's press; and the protocol's one line
-  saying a message came, to a session idle at its prompt, behind the person's setting.
+  saying a message came, to a session idle at its prompt, behind the person's setting. A task Kehikot
+  itself starts (`agent.tasks`) is that new conversation's first prompt, on the command line.
 - It never widens what Vibe may do: no `--auto-approve`/`--yolo`, no `--trust`, no `auto-approve`
   agent.
 - It never writes Vibe's config, hooks, skills, agents or trusted folders.
@@ -254,6 +255,13 @@ records and process of a session the person was already running here.
   `post_agent` hooks: no hook at a prompt, at a session's start or at an approval, so hooks can never
   say a session is at its prompt. They name the conversation and end a turn for a research tag;
   state is the terminal's.
+- **A task's first prompt** (read at 338ad4b, 2026-11-30; not run). `vibe <prompt>` holds it until startup
+  is over and sends it once (`process_initial_prompt`). The gate "Trust this folder?" is asked before the
+  session opens (`startup/trust.rs`); its Enter is "Trust folder", and declined the session opens all the
+  same and the prompt is sent. `idle` is not the prompt: `program_state` counts only an approval and the
+  question tool as blocked, so any other panel is `idle`. At the trust gate nothing is reported in this
+  version, because reports are on only once the session's config is known. So nothing of a task is typed. One
+  not taken within two minutes is reported as failed with what to do, and its session stays open.
 - **What was wrong.** Compact, Clear and the message waker decided "at its prompt" only from a turn's
   end (`done`, or `idle` after a turn) and from a process list Vibe does not have. A session started
   or resumed and left at its prompt — every session after a restart of the app, until its person

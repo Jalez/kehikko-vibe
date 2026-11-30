@@ -22,8 +22,16 @@
  *   /clear                 a new conversation (a new id), its AGENTS.md read again
  *   /mcp <server> <tool>   calls that door's tool, as Vibe would
  *   /exit                  ends
+ *
+ * STANDIN_TRUST=1: a folder it does not trust until a person says so, as the real one's gate at start
+ * (`startup/trust.rs`, 338ad4b): it is asked before the session opens, with nothing reported. Enter or `1`
+ * trusts, `2` declines, and the session opens either way; `/exit` ends it. STANDIN_TRUST=idle also says
+ * `idle` at the gate, as a panel that is neither an approval nor a question does (`program_state`). Every
+ * line the GATE read is kept in `$VIBE_HOME/trust-heard`, so a test sees what was typed into it. The
+ * prompt on the command line is held until then and sent once (`process_initial_prompt`). An argument that
+ * starts with a dash and is no flag of its own is refused, and its commands are commands, as clap does.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 
@@ -35,6 +43,11 @@ if (argv[0] === '--help') {
   if (!process.env.STANDIN_OLD) out('      --resume [<RESUME>]  Resume a session. Without SESSION_ID, shows an interactive picker.\n')
   if (!process.env.STANDIN_NOHOOKS) out('      --add-dir <ADD_DIR>  Additional working directory for file access. Repeat the flag.\n')
   out('      --agent <NAME>       Agent to use\n  -v, --version            Show version and exit.\n')
+  process.exit(0)
+}
+
+if (['mcp', 'config', 'update'].includes(argv[0] ?? '')) {
+  out(`vibe ${argv[0]}\n`)
   process.exit(0)
 }
 
@@ -59,7 +72,10 @@ for (let i = 0; i < argv.length; i++) {
   if (one === '--add-dir') adds.push(argv[++i] ?? '')
   else if (one === '--agent') agent = argv[++i] ?? null
   else if (one === '--resume') resume = argv[++i] ?? null
-  else if (!one.startsWith('-')) line = one
+  else if (one.startsWith('-')) {
+    process.stderr.write(`error: unexpected argument '${one}' found\n`)
+    process.exit(2)
+  } else line = one
 }
 
 /* Hooks: the `[[hooks]]` tables of each added folder's `.vibe/hooks.toml`, in the shape this module writes. */
@@ -170,8 +186,31 @@ out(`args: ${JSON.stringify(argv.filter((one) => !adds.includes(one)))} hooks=${
 out(`cwd: ${process.cwd()}\n`)
 const notes = notesOf()
 if (notes) out(`notes: ${notes.split('\n').find((one) => one.trim() && !one.startsWith('#'))?.slice(0, 120) ?? ''}\n`)
-lease(session, true)
 process.stdout.write('\u001b]7501;?\u001b\\')
+/* What is typed, read once for the gate and the prompt alike. */
+const typed = process.stdin[Symbol.asyncIterator]()
+let buffer = ''
+const trusted = join(home, `trusted${realpathSync(process.cwd()).replace(/[^a-zA-Z0-9]/g, '-')}`)
+if (process.env.STANDIN_TRUST && !existsSync(trusted)) {
+  out('Trust this folder? 1. Trust folder  2. Decline\n')
+  if (process.env.STANDIN_TRUST === 'idle') report('idle')
+  let at: number
+  for (;;) {
+    /* The terminal's answer to the query is never input. */
+    if (buffer.includes('\u001b]7501;?\u001b\\')) buffer = buffer.replace('\u001b]7501;?\u001b\\', '')
+    if ((at = buffer.search(/[\r\n]/)) >= 0) break
+    const next = await typed.next()
+    if (next.done) process.exit(1)
+    buffer += String(next.value)
+  }
+  const answer = buffer.slice(0, at)
+  buffer = buffer.slice(at + 1)
+  mkdirSync(home, { recursive: true })
+  appendFileSync(join(home, 'trust-heard'), `${answer}\n`)
+  if (answer === '/exit') process.exit(0)
+  if (answer === '' || answer === '1') writeFileSync(trusted, '')
+}
+lease(session, true)
 /* Its first draw. */
 report('idle')
 
@@ -187,7 +226,6 @@ process.on('SIGHUP', () => {
 })
 process.on('exit', () => lease(session, false))
 
-let buffer = ''
 let begun = false
 const start = async () => {
   if (begun) return
@@ -196,7 +234,7 @@ const start = async () => {
   out('> ')
 }
 const waited = setTimeout(() => void start(), 500)
-for await (const chunk of process.stdin) {
+for await (const chunk of { [Symbol.asyncIterator]: () => typed }) {
   buffer += String(chunk)
   /* The terminal's answer to the query: terminal noise, never input (`TerminalInputFilter`). */
   if (buffer.includes('\u001b]7501;?\u001b\\')) {

@@ -306,6 +306,10 @@ describe('a task with nothing asked', () => {
     await m.start('- fix the list')
     await until(() => m.reports.length > 0)
     expect(m.reports[0]!.outcome).toBe('started')
+    /* Started is said once Vibe reports its turn, which it does on its terminal before it records the
+       prompt: wait for the prompt, then for any second one. */
+    await until(() => m.given().length > 0)
+    await quietly(800)
     expect(m.given()).toEqual(['Task: - fix the list'])
   }, 20_000)
 

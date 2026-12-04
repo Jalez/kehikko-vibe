@@ -60,7 +60,8 @@ export interface Api {
    * stops following.
    */
   /** One conversation on its own (`/app?session=…`): its project and place, from the server, since no host greets the page. */
-  standalone?(session: string): Promise<Standalone>
+  /** `projectPath`: the host's greeting, whose record is looked in first (protocol 2.121.0). */
+  standalone?(session: string, projectPath?: string | null): Promise<Standalone>
   feed?(notices: boolean, heard: { state(stated: Stated): void; notice(notice: Notice): void; activity?(items: ActivityRow[]): void; sessions?(event?: SessionsChanged): void; context?(said: Metered): void; attached?(): void }, project?: string | null, page?: string): () => void
 }
 
@@ -73,8 +74,8 @@ export interface Standalone {
 }
 
 export const api: Api = {
-  async standalone(session) {
-    return answered(await ask<Standalone & { ok: true }>('./api/standalone', { query: { session }, ticket: true }))
+  async standalone(session, projectPath) {
+    return answered(await ask<Standalone & { ok: true }>('./api/standalone', { query: { session, ...(projectPath ? { projectPath } : {}) }, ticket: true }))
   },
   async place(projectPath, key, projectId) {
     return answered(await ask<Listing>('./api/place', { query: { projectPath, key, ...(projectId ? { projectId } : {}) }, ticket: true }))

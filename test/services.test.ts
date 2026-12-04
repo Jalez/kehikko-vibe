@@ -49,7 +49,7 @@ const record = (dir: string) => {
 /** Needs over the real program (its records in the scratch VIBE_HOME) and no run held. */
 const needs = (more: Partial<ServiceNeeds['runs']> = {}): ServiceNeeds => ({
   program: PROGRAM,
-  runs: { find: () => null, sessionOf: (asked) => asked, running: async () => ({ known: true, active: [] }), told: () => {}, startTask: async () => ({ ok: false, why: 'not here' }), ...more },
+  runs: { find: () => null, sessionOf: (asked) => asked, running: async () => ({ known: true, active: [] }), told: () => {}, startTask: async () => ({ ok: false, why: 'not here' }), stopTask: () => ({ outcome: 'gone', why: '' }), ...more },
   vouch: async () => ({ ok: true }),
 })
 

@@ -2,9 +2,11 @@ import {
   CONVERSATION_MATCHES,
   LIMITS,
   agentTaskStartParams,
+  agentTaskStopParams,
   conversationsBringParams,
   conversationsFindParams,
   type AgentTaskStartResult,
+  type AgentTaskStopResult,
   type ConversationCandidate,
   type ConversationMatch,
   type ConversationPlace,
@@ -48,11 +50,12 @@ import { assign, disconnect, homeOf, projectRoot, readPlaces, recordedIds, token
 export const FIND_PATH = '/api/conversations/find'
 export const BRING_PATH = '/api/conversations/bring'
 export const START_PATH = '/api/tasks/start'
+export const STOP_PATH = '/api/tasks/stop'
 
 /** What the services need, so a test can stand each in. */
 export interface ServiceNeeds {
   program: Program
-  runs: Pick<Runs, 'find' | 'running' | 'told' | 'startTask' | 'sessionOf'>
+  runs: Pick<Runs, 'find' | 'running' | 'told' | 'startTask' | 'sessionOf' | 'stopTask'>
   vouch: (headers: Headers) => Promise<{ ok: true } | { ok: false; why: string }>
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
   report?: { env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (line: string) => void }
@@ -187,12 +190,24 @@ export async function startTask(raw: unknown, needs: ServiceNeeds): Promise<{ st
   const body = acceptTask(
     id,
     async () => {
-      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id, asked.title)
+      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id, asked.title, asked.step)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: started.why.slice(0, 400) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`vibe: ${line}`)) },
   )
   return { status: 200, body }
+}
+
+/**
+ * `stop` (protocol 2.122.0; a module may have the host ask it since 2.125.0): stop a task started here. Its
+ * process ends as on a person's End, and the conversation is kept. A conversation no task here started is
+ * `gone`.
+ */
+export function stopTask(raw: unknown, needs: ServiceNeeds): { status: number; body: AgentTaskStopResult | { ok: false; error: string } } {
+  const parsed = agentTaskStopParams.safeParse(raw)
+  if (!parsed.success) return { status: 400, body: { ok: false, error: 'That is not a stop: { project, session, why }.' } }
+  const said = needs.runs.stopTask(parsed.data.session)
+  return { status: 200, body: { outcome: said.outcome, why: said.why.slice(0, LIMITS.REASON) } }
 }
 
 /** The largest body read: a brief is up to 32,000 characters, escaped in JSON. */
@@ -201,13 +216,13 @@ const BODY_MOST = 256 * 1024
 const json = (status: number, body: unknown) => Response.json(body, { status })
 
 /**
- * The three routes, before the protocol's doors (`run({ before })`, Vite's `beforeDoors`): they need
+ * The four routes, before the protocol's doors (`run({ before })`, Vite's `beforeDoors`): they need
  * the request's headers, which the doors do not hand `answer`. Anything else is handed on unread.
  */
 export function serviceDoor(given: Partial<ServiceNeeds> = {}): Before {
   return async (request, { url }) => {
     const path = url.pathname
-    if (path !== FIND_PATH && path !== BRING_PATH && path !== START_PATH) return undefined
+    if (path !== FIND_PATH && path !== BRING_PATH && path !== START_PATH && path !== STOP_PATH) return undefined
     if (request.method !== 'POST') return json(405, { ok: false, error: 'this door takes POST' })
     const needs: ServiceNeeds = { program: given.program ?? PROGRAM, runs: given.runs ?? theRuns(), vouch: given.vouch ?? ((headers) => vouchHost(headers)), ...(given.report ? { report: given.report } : {}) }
     const vouched = await needs.vouch(request.headers)
@@ -220,7 +235,7 @@ export function serviceDoor(given: Partial<ServiceNeeds> = {}): Before {
     } catch {
       return json(400, { ok: false, error: 'The body must be JSON.' })
     }
-    const said = path === FIND_PATH ? await findConversations(body, needs) : path === BRING_PATH ? await bringConversation(body, needs) : await startTask(body, needs)
+    const said = path === FIND_PATH ? await findConversations(body, needs) : path === BRING_PATH ? await bringConversation(body, needs) : path === STOP_PATH ? stopTask(body, needs) : await startTask(body, needs)
     return json(said.status, said.body)
   }
 }

@@ -3870,11 +3870,14 @@ export class Runs {
    * project and place of a run this process holds, else of its record — the folder Vibe recorded it
    * in, when that project's record of this module names it. Null when neither is known.
    */
-  async standaloneOf(id: string): Promise<{ projectPath: string; projectId: string | null; place: NamedPlace; session: string } | null> {
+  async standaloneOf(id: string, projectPath: string | null = null): Promise<{ projectPath: string; projectId: string | null; place: NamedPlace; session: string } | null> {
     const run = this.find(id)
     if (run && !run.ended) return { projectPath: run.projectPath, projectId: run.projectId, place: run.at ?? run.place ?? { epic: null, parts: [], kehikko: null }, session: run.settled ?? run.id }
     if (!this.program.isId(id)) return null
-    const folder = await folderOfRecord(id)
+    /* Protocol 2.121.0: ANY conversation this module keeps, by its own id. The project the host's greeting names is
+       read first: its record may name a conversation whose folder Vibe no longer says. */
+    const greeted = projectPath ? projectRoot(projectPath) : null
+    const folder = greeted?.ok && this.recordNames(greeted.value, id) ? greeted.value : await folderOfRecord(id)
     const root = folder ? projectRoot(folder) : null
     if (!root?.ok) return null
     const read = readPlaces(root.value)
@@ -3882,6 +3885,12 @@ export class Runs {
     const home = homeOf(read.value, id)
     const place = home && Object.hasOwn(read.value.places, home) ? placeOf(read.value.places[home]!) : { epic: null, parts: [], kehikko: null }
     return { projectPath: root.value, projectId: projectIdAt(root.value), place, session: id }
+  }
+
+  /** Whether a project's record of this module names a conversation. */
+  private recordNames(root: string, id: string): boolean {
+    const read = readPlaces(root)
+    return read.ok && Object.hasOwn(read.value.sessions, id)
   }
 
   /** End everything: this process is stopping, and nothing it started may outlive it. */

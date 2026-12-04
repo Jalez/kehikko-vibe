@@ -844,7 +844,7 @@ export async function answer(
   if (path === '/api/standalone' && method === 'GET') {
     const id = (query.get('session') ?? '').slice(0, 64)
     if (!PROGRAM.isId(id)) return bad('that is not a session id')
-    const found = await theRuns().standaloneOf(id)
+    const found = await theRuns().standaloneOf(id, query.get('projectPath') || null)
     return found ? ok({ ok: true, ...found }) : bad('No conversation by that id is running here or recorded in a project.', 404)
   }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { NOT_COVERED, type Covered, type FindCount } from 'kehikot-module-protocol/client'
-import { showIsNews, tileItemOf, type ActivityItem, type BoxSize, type FooterItemInput, type HeaderItemInput, type SharedShow } from 'kehikot-module-protocol'
+import { LAND_WITHIN_MS, showIsNews, tileItemOf, type ActivityItem, type BoxSize, type FooterItemInput, type HeaderItemInput, type SharedShow } from 'kehikot-module-protocol'
 
 import { held, probeServer, type PressAnswer } from 'kehikot-module-protocol/client'
 import { AgentTile, Cover, coverFor, useFocus, useHost, useServerStanding, useTileSize, type CoverState } from 'kehikot-module-protocol/client/react'
@@ -16,6 +16,7 @@ import { ToldPanel } from './view/told.tsx'
 import type { Told } from './api.ts'
 import { DISCONNECT, MAKE_OWN, NOT_CONNECTED, NOT_OPENED, RESUME, TOLD, VIEW, asksLive, connected, disconnectedLine, itemSession, landingStep, resumeToggle, showStep, viewHeader, NEW } from './view/conversations.ts'
 import type { Landed } from 'kehikot-agent-kit/page/land-on'
+import { onOpenedLand } from 'kehikot-agent-kit/page/session-view'
 import { ElsewhereQuestion } from './view/elsewhere.tsx'
 import { FOOT, SAID_MS, WORKING, footerItems, type FooterState } from './view/footer.ts'
 import { ContextLine } from './view/meter.tsx'
@@ -151,7 +152,24 @@ export function soloSession(search: string): string | null {
  * A greeting that does come gives the theme; nothing waits for one.
  */
 export function Solo({ session, api = realApi }: { session: string; api?: Pick<Api, 'standalone'> }) {
-  const host = useHost(ID, {})
+  const lander = useRef<((question: string | null, live: boolean) => Landed | null) | null>(null)
+  const stopLanding = useRef<(() => void) | null>(null)
+  const host = useHost(ID, {
+    /* Go to it (protocol 2.120.0, 2.121.0): greeted and sent `kehikot.opened` with `go` — the host's Spaces Map side
+       panel does — the page lands on the question once the conversation is on screen, or says why not. The host sends
+       this view only its own conversation's items: the question is at the foot for the session's own item; anything
+       else is landed in the conversation, saying where the question is. Nothing is typed. */
+    onOpened: (opened) => {
+      stopLanding.current?.()
+      stopLanding.current = null
+      if (!opened.go) return
+      const live = itemSession(opened.item) === session && asksLive(opened.item)
+      stopLanding.current = onOpenedLand(opened, () => lander.current?.(null, live) ?? null, { gate: keyGate, notOpened: NOT_OPENED, within: LAND_WITHIN_MS })
+    },
+  })
+  useEffect(() => () => stopLanding.current?.(), [])
+  /* The greeting's project is looked in first (protocol 2.121.0): any conversation this module keeps, by its own id. */
+  const projectPath = host.projectPath ?? null
   const [found, setFound] = useState<Standalone | string | null>(null)
   useEffect(() => {
     let live = true
@@ -159,14 +177,14 @@ export function Solo({ session, api = realApi }: { session: string; api?: Pick<A
       setFound('This page cannot show one conversation on its own.')
       return
     }
-    api.standalone(session).then(
+    api.standalone(session, projectPath).then(
       (value) => live && setFound(value),
       (error: unknown) => live && setFound(error instanceof Error ? error.message : String(error)),
     )
     return () => {
       live = false
     }
-  }, [session, api])
+  }, [session, api, projectPath])
   if (found === null || typeof found === 'string') {
     return (
       <div className="flex h-full w-full items-center justify-center p-4 text-sm text-muted-foreground" data-solo={session}>
@@ -186,6 +204,7 @@ export function Solo({ session, api = realApi }: { session: string; api?: Pick<A
           session: found.session,
         }}
         shown
+        lander={lander}
         onDrawn={host.ready}
       />
     </div>

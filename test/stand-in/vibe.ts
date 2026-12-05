@@ -43,8 +43,12 @@ if (argv[0] === '--help') {
   if (!process.env.STANDIN_OLD) out('      --resume [<RESUME>]  Resume a session. Without SESSION_ID, shows an interactive picker.\n')
   if (!process.env.STANDIN_NOHOOKS) out('      --add-dir <ADD_DIR>  Additional working directory for file access. Repeat the flag.\n')
   out('      --agent <NAME>       Agent to use\n  -v, --version            Show version and exit.\n')
+  if (!process.env.STANDIN_NOREADS) out('      --disabled-tools <DISABLED_TOOLS>  Disable specific tools after --enabled-tools filtering. Repeat the flag\n')
   process.exit(0)
 }
+
+/* Protocol 2.126.0: each run that holds a conversation, as one JSON line of its arguments, for a test to read how it was run. */
+if (process.env.STANDIN_RUNS && !['mcp', 'config', 'update'].includes(argv[0] ?? '')) appendFileSync(process.env.STANDIN_RUNS, `${JSON.stringify(argv)}\n`)
 
 if (['mcp', 'config', 'update'].includes(argv[0] ?? '')) {
   out(`vibe ${argv[0]}\n`)
@@ -72,6 +76,8 @@ for (let i = 0; i < argv.length; i++) {
   if (one === '--add-dir') adds.push(argv[++i] ?? '')
   else if (one === '--agent') agent = argv[++i] ?? null
   else if (one === '--resume') resume = argv[++i] ?? null
+  /* Taken as the real one takes it when its help says it (protocol 2.126.0); this stand-in has those tools only by name. */
+  else if (one === '--disabled-tools' && !process.env.STANDIN_NOREADS) i++
   else if (one.startsWith('-')) {
     process.stderr.write(`error: unexpected argument '${one}' found\n`)
     process.exit(2)

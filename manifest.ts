@@ -180,7 +180,16 @@ export const MANIFEST: Manifest = manifestSchema.parse({
   services: {
     'conversations.finder': { name: 'Vibe', program: 'Mistral Vibe', find: '/api/conversations/find', bring: '/api/conversations/bring' },
     /* `stop` (protocol 2.122.0, asked for a module since 2.125.0): a task's conversation is stopped as on a person's End. */
-    'agent.tasks': { name: 'Vibe', program: 'Mistral Vibe', start: '/api/tasks/start', view: '/app?session={session}', stop: '/api/tasks/stop' },
+    /* `prepare` (protocol 2.126.0): a conversation that only reads, held to it by Vibe's own disabled tools (`READ_ONLY_DISABLED` in program.ts). */
+    'agent.tasks': {
+      name: 'Vibe',
+      program: 'Mistral Vibe',
+      start: '/api/tasks/start',
+      view: '/app?session={session}',
+      stop: '/api/tasks/stop',
+      takes: ['prepare'],
+      reads: 'Mistral Vibe runs with its shell, edit, write_file and task tools disabled, on every start and resume; it reads files and searches; its Kehikot doors list it only tools that read.',
+    },
     /* Messaging is the host's (protocol 2.96.0); this module delivers to its conversations and places an outside one (`/kehikot-here`). */
     'agent.delivery': { name: 'Mistral Vibe', program: 'Vibe', deliver: DELIVER_PATH, adopt: ADOPT },
   },

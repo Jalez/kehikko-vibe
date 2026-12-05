@@ -84,6 +84,8 @@ export interface Able {
   plugins?: boolean
   /** Whether this copy runs a session in the background that outlives this process. Vibe does not. */
   backgrounds?: boolean
+  /** Whether this copy can be held to reading (`--disabled-tools`): what a conversation that only reads is run with (`readOnly`, protocol 2.126.0). */
+  reads?: boolean
 }
 
 /** A session started or woken in the background, or why not. Vibe never is: the type stays for the interface. */
@@ -160,6 +162,8 @@ export interface Program {
   isId(id: string): boolean
   fresh(id: string, name?: string, said?: string): string[]
   resume(id: string, name?: string, line?: string): string[]
+  /** Protocol 2.126.0: the flags that hold a run to reading, added to every start and resume of a conversation that only reads. */
+  readOnly?(): string[]
   settled(projectPath: string, id: string, since: number): Promise<string | null>
   sessions(projectPath: string, also?: readonly string[]): Promise<Recorded[]>
   install(env?: NodeJS.ProcessEnv): Install
@@ -279,6 +283,18 @@ const NEEDS: readonly { said: string; test: RegExp }[] = [
   { said: '--add-dir', test: /--add-dir\b/ },
 ]
 
+/**
+ * Protocol 2.126.0: how a conversation that only reads is run, on every start and resume. Vibe's own `--disabled-tools`,
+ * once per tool, for every built-in tool that writes or runs a command (read in Vibe's own `config schema`): the shells
+ * and their input (bash, git_bash, powershell), edit and write_file, and task, whose subagent would have its own tools.
+ * What is left reads: read_file, grep, todo, the shells' output, web_fetch and web_search, ask_user_question, skills. Its
+ * MCP tools are held by Kehikot's doors (only tools that read are listed to it). From the help:
+ *
+ *     --disabled-tools <DISABLED_TOOLS>   Disable specific tools after --enabled-tools filtering. Repeat the flag
+ */
+const READS = /--disabled-tools\b/
+export const READ_ONLY_DISABLED = ['bash', 'bash_stdin', 'bash_log_file', 'git_bash', 'git_bash_stdin', 'git_bash_log_file', 'powershell', 'powershell_stdin', 'powershell_log_file', 'edit', 'write_file', 'task'] as const
+
 const able = new Map<string, Able>()
 
 /**
@@ -309,11 +325,11 @@ async function supports(file: string): Promise<Able> {
   if (known) return known
   const help = await answered(file, ['--help'], environment())
   let said: Able
-  if (!help) said = { ok: true, missing: null, tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false }
+  if (!help) said = { ok: true, missing: null, tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false, reads: false }
   else {
     const missing = NEEDS.find((one) => !one.test.test(help))?.said ?? null
     const adds = /--add-dir\b/.test(help)
-    said = { ok: missing === null, missing, tells: adds, lists: true, names: false, configures: adds, plugins: adds, backgrounds: false }
+    said = { ok: missing === null, missing, tells: adds, lists: true, names: false, configures: adds, plugins: adds, backgrounds: false, reads: READS.test(help) }
   }
   able.set(stamp, said)
   return said
@@ -771,6 +787,7 @@ export const PROGRAM: Program = {
   binary: BINARY,
   find,
   supports,
+  readOnly: () => READ_ONLY_DISABLED.flatMap((tool) => ['--disabled-tools', tool]),
   newId: () => randomUUID(),
   isId: (id) => SESSION_ID.test(id),
   fresh,

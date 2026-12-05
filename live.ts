@@ -7,7 +7,7 @@ import { basename, join } from 'node:path'
 import type { Duplex } from 'node:stream'
 
 import { WAITING, saidName } from './names.ts'
-import { PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
+import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
 import { RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
 import { workFactsOf, askHost, messageDelivery, mintTicket, pasted, sameTicket, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, startingHost } from 'kehikot-module-protocol/serve'
@@ -21,7 +21,7 @@ import { isKehikkoKey, kehikkoOf, placeKey, sortedParts, type Kehikko } from './
 import { readSpace, type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, midTurn, type CutOff } from './cutoff.ts'
 import { LABEL_CHARS, PROGRAM, TELLS, folderOfRecord, headOf, home, learnSession, learnedSession, recordFile, sessionName, type Active, type ActiveStatus, type HookGroup, type Program, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born, byToken, follow, homeOf, isDetached, markSession, markSessions, note, projectRoot, readPlaces, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born, readsOnly, byToken, follow, homeOf, isDetached, markSession, markSessions, note, projectRoot, readPlaces, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from './told.ts'
 import { GUARD_TIMEOUT, contextScriptIn, guardScriptIn, removeKit, sessionKit, sweepKits, writeHooks, writeNotes, writeUnguarded } from './skills.ts'
 import { WorkQueueLookup, askedProviders, type FindProviders } from './workQueue.ts'
@@ -443,6 +443,8 @@ export type Opening =
        * Never read off a socket: the opening frame has no field for it (`opening`).
        */
       brief?: string
+      /** Protocol 2.126.0: a new conversation that only reads (a task's `prepare`). One recorded so is held to reading whatever this says (`readsOnly`). */
+      prepare?: true
     }
 
 const size = (raw: unknown, least: number, most: number, otherwise: number) => {
@@ -619,6 +621,8 @@ export interface Run {
   turnEnd: TurnEnd | null
   /** The step of a plan a task was started for (`startTask`, protocol 2.117.0): kept in the record once it is recorded, said beside its place. */
   step?: TaskStep
+  /** It only reads (protocol 2.126.0): every start and resume is held to it, and the record keeps it once the conversation is recorded. */
+  prepare?: true
   /**
    * The decision its agent asked the person for (`needs-decision`) and they have not answered: an
    * Inbox item of its own, kept through the turns that follow — a module's report or another session's
@@ -2741,6 +2745,9 @@ export class Runs {
     }
 
     const able = await this.program.supports(found.file)
+    /* Protocol 2.126.0: a conversation that only reads is held to it on every start and resume, or not run at all. */
+    const prepare = asked.prepare === true || readsOnly(projectPath, settled)
+    if (prepare && (!able.reads || !this.program.readOnly)) return { code: CLOSED.failed, why: `This ${this.program.name} cannot be held to reading (it has no --disabled-tools), so the conversation that only reads was not run. Update ${this.program.name}.` }
     /* Asked to report only when this copy runs per-run hooks and there is somewhere to report to.
        Otherwise the session has no state, and everything else is as it was. */
     const port = this.port()
@@ -2818,6 +2825,8 @@ export class Runs {
       ...(kit ? ['--add-dir', kit.dir] : []),
       /* The project's own choice of agent (settings.ts): never auto-approve. */
       ...sessionFlags(settings),
+      /* Protocol 2.126.0: held to reading, whatever agent the project chose. */
+      ...(prepare && this.program.readOnly ? this.program.readOnly() : []),
     ]
     let pty: Pty
     let screen: Screen
@@ -2901,6 +2910,7 @@ export class Runs {
       idleAt: 0,
       prompt: emptyPrompt(),
       ...(!settled && asked.brief ? { briefed: true as const } : {}),
+      ...(prepare ? { prepare: true as const } : {}),
     }
     this.runs.set(id, run)
     this.keepWatching()
@@ -3007,7 +3017,7 @@ export class Runs {
     if (run.place) {
       /* Started here: it belongs here from its first moment, with its token. */
       if (this.taskIds.has(run.id)) this.taskIds.add(run.settled)
-      const written = born(run.projectPath, run.place, run.settled, run.token, { label, lastActive: known?.lastActive, ...(run.step ? { step: run.step } : {}) })
+      const written = born(run.projectPath, run.place, run.settled, run.token, { label, lastActive: known?.lastActive, ...(run.step ? { step: run.step } : {}), ...(run.prepare ? { prepare: true } : {}) })
       if (!written.ok) this.log(`vibe: ${written.error}`)
       run.place = null
       if (run.state) this.markWorking(run.projectPath, run.settled, run.state, !run.joined)
@@ -3862,13 +3872,15 @@ export class Runs {
    * (`hadTurn`). One that has not within the wait is a failure, in words, and goes on running for the
    * person; one that ends first takes the brief with it.
    */
-  async startTask(projectPath: string, place: NamedPlace, brief: string, wait = TASK_SETTLE_MS, given?: string, title = '', step?: TaskStep): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
+  async startTask(projectPath: string, place: NamedPlace, brief: string, wait = TASK_SETTLE_MS, given?: string, title = '', step?: TaskStep, prepare = false): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
     const root = projectRoot(projectPath)
     if (!root.ok) return { ok: false, why: root.error }
     this.know(root.value)
     /* The id `start` already answered (protocol 2.99.0): the run is found by it from the start. */
     const id = given ?? this.program.newId()
-    const run = await this.start(root.value, id, { what: 'session', projectPath: root.value, projectId: projectIdAt(root.value), place, session: null, unwatched: true, cols: 120, rows: 40, brief })
+    /* One that only reads is told so first (protocol 2.126.0); its disabled tools are what hold it. */
+    const said = prepare ? `${PREPARE_SAYS.brief}\n\n${brief}` : brief
+    const run = await this.start(root.value, id, { what: 'session', projectPath: root.value, projectId: projectIdAt(root.value), place, session: null, unwatched: true, cols: 120, rows: 40, brief: said, ...(prepare ? { prepare: true as const } : {}) })
     if ('code' in run) return { ok: false, why: run.why }
     run.title = title
     if (step) run.step = step

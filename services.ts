@@ -190,7 +190,7 @@ export async function startTask(raw: unknown, needs: ServiceNeeds): Promise<{ st
   const body = acceptTask(
     id,
     async () => {
-      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id, asked.title, asked.step)
+      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id, asked.title, asked.step, asked.prepare === true)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: started.why.slice(0, 400) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`vibe: ${line}`)) },

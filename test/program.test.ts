@@ -174,7 +174,7 @@ describe('the hooks, in the session’s own folder', () => {
 describe('reading a project’s sessions', () => {
   test('a generation’s public session says the folder, whether it is a person’s, its words and its context', () => {
     const meta = metaOf({ snapshot: { session: { id: A, cwd: '/p', title: 'Fix the login', preview: 'fix the login bug\nplease', updated_at: 5, model: 'mistral-medium-3.5', context_usage: { input_tokens: 900, output_tokens: 100, total_tokens: 1000, cached_input_tokens: 400 } } } })
-    expect(meta).toEqual({ id: A, cwd: '/p', person: true, title: 'Fix the login', preview: 'fix the login bug\nplease', updatedAt: 5, model: 'mistral-medium-3.5', context: { input: 900, cached: 400, output: 100, total: 1000 } })
+    expect(meta).toEqual({ id: A, cwd: '/p', person: true, parent: null, title: 'Fix the login', preview: 'fix the login bug\nplease', updatedAt: 5, model: 'mistral-medium-3.5', context: { input: 900, cached: 400, output: 100, total: 1000 } })
     expect(labelOf(meta)).toBe('Fix the login')
     expect(firstPrompt(meta)).toBe('fix the login bug')
     expect(metaOf({ snapshot: { session: { id: B, parent_session_id: A } } })?.person).toBe(false)

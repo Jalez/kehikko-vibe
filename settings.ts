@@ -1,4 +1,7 @@
-import { ACT_ON_MESSAGES_SETTING, KEHIKOT_DIR, REMIND_TURN_SETTING, WAKE_ON_MESSAGES_SETTING, settingValueIssue, settingsDeclarationSchema, type SettingField } from 'kehikot-module-protocol'
+import { AGENT_DEFAULTS, MODEL, agentSettingFields, agentSettingIssue, agentSettingsOf, type AgentSettings } from 'kehikot-agent-kit/serve/settings'
+import { KEHIKOT_DIR, settingsDeclarationSchema, type SettingField } from 'kehikot-module-protocol'
+
+import { folderFlags, foldersIssue, foldersOf } from './folders.ts'
 
 /**
  * Vibe's settings as a host shows them (protocol 2.15.0, `declares.settings`), kept in the
@@ -19,89 +22,60 @@ export const SETTINGS_FILE = `${KEHIKOT_DIR}/vibe/settings.json`
 /** The agents (approval modes) Vibe 3.0.4 ships that this module may start a session with. Never `auto-approve`. */
 export const AGENTS = ['ask', 'accept-edits', 'smart-approve'] as const
 
-export const SETTINGS: SettingField[] = settingsDeclarationSchema.parse([
+/*
+ * The common ones — resume, the model, other folders, the protocol's three — are the agent kit's
+ * (`agentSettingFields`), in the one order every agent module uses; the agent is Vibe's own, after the model.
+ */
+export const SETTINGS: SettingField[] = agentSettingFields(
   {
-    key: 'resumeCutOff',
-    label: 'Resume conversations cut off by a restart',
-    description: 'A conversation a restart stopped mid-turn is told what happened when you open it again, and carries on. Off: it waits for you.',
-    type: 'boolean',
-    default: true,
-    personOnly: true,
+    resume: 'A conversation a restart stopped mid-turn is told what happened when you open it again, and carries on. Off: it waits for you.',
+    model: 'as your Vibe config names it (for example mistral-medium-3.5). Empty: your Vibe config’s active model.',
+    folders:
+      'Folders outside this project that sessions here may also work in, one absolute path a line: each is given to Vibe as one more working directory for file access (`--add-dir`). Tools there still ask as the agent setting says. Applies when a session starts or restarts.',
   },
-  {
-    key: 'model',
-    label: 'Model for sessions started here',
-    description: 'The model alias a session started or resumed here uses, as your Vibe config names it (for example mistral-medium-3.5). Empty: your Vibe config’s active model.',
-    type: 'string',
-    default: '',
-    personOnly: true,
-  },
-  {
-    key: 'agent',
-    label: 'When Vibe asks before acting',
-    description: 'Ask: before every tool. Accept edits: file edits run, other actions ask. Smart approve: Vibe judges each call and asks before risky ones. Vibe config: your default agent. Never runs everything unasked.',
-    type: 'choice',
-    choices: [
-      { value: 'default', label: 'Vibe config' },
-      { value: 'ask', label: 'Ask' },
-      { value: 'accept-edits', label: 'Accept edits' },
-      { value: 'smart-approve', label: 'Smart approve' },
-    ],
-    default: 'default',
-    personOnly: true,
-  },
-  /* (protocol 2.43.0) The protocol's own two, the same in every agent module: a message wakes an idle session, and may be acted on. */
-  WAKE_ON_MESSAGES_SETTING,
-  ACT_ON_MESSAGES_SETTING,
-  /* (protocol 2.56.0) A turn that ended without saying how is reminded once, typed in when idle (`remindStalls` in live.ts). */
-  REMIND_TURN_SETTING,
-])
+  settingsDeclarationSchema.parse([
+    {
+      key: 'agent',
+      label: 'When Vibe asks before acting',
+      description: 'Ask: before every tool. Accept edits: file edits run, other actions ask. Smart approve: Vibe judges each call and asks before risky ones. Vibe config: your default agent. Never runs everything unasked.',
+      type: 'choice',
+      choices: [
+        { value: 'default', label: 'Vibe config' },
+        { value: 'ask', label: 'Ask' },
+        { value: 'accept-edits', label: 'Accept edits' },
+        { value: 'smart-approve', label: 'Smart approve' },
+      ],
+      default: 'default',
+      personOnly: true,
+    },
+  ]),
+)
 
-/** A project's settings for this module. */
-export interface Settings {
-  resumeCutOff: boolean
-  model: string
+/** A project's settings for this module: the agent kit's shape, and Vibe's agent. */
+export interface Settings extends AgentSettings {
   agent: string
-  /** Type one line into an idle session's prompt when a message comes for it (protocol 2.43.0). */
-  wakeOnMessages: boolean
-  /** Sessions here may act on requests from other agent sessions in the project (protocol 2.43.0). */
-  actOnMessages: boolean
-  /** Type one fixed reminder into an idle session whose turn ended without saying how (protocol 2.56.0). */
-  remindTurnEnd: boolean
 }
 
-export const DEFAULTS: Settings = { resumeCutOff: true, model: '', agent: 'default', wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true }
+export const DEFAULTS: Settings = { resumeCutOff: AGENT_DEFAULTS.resumeCutOff, model: AGENT_DEFAULTS.model, agent: 'default', folders: [], wakeOnMessages: AGENT_DEFAULTS.wakeOnMessages, actOnMessages: AGENT_DEFAULTS.actOnMessages, remindTurnEnd: AGENT_DEFAULTS.remindTurnEnd }
 
-/** A model alias as Vibe takes one: no spaces, no quotes. */
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/
-
-/** Why `value` cannot be setting `key`, or null. Beyond the protocol's type check: a model is one word. */
+/** Why `value` cannot be setting `key`, or null: the kit's one check, the folders by `foldersIssue`. */
 export function settingIssue(key: string, value: unknown): string | null {
-  const field = SETTINGS.find((one) => one.key === key)
-  if (!field) return `Vibe has no setting called "${key.slice(0, 64)}".`
-  const wrong = settingValueIssue(field, value)
-  if (wrong) return `${field.label}: ${wrong}.`
-  if (key === 'model' && value !== '' && !MODEL.test(String(value))) return 'A model is one word, as your Vibe config names it (for example mistral-medium-3.5).'
-  return null
+  return agentSettingIssue(SETTINGS, key, value, foldersIssue)
 }
 
-/** Settings off a file, each value the default where the file says nothing it could be. */
+/** Settings off a file, each value the default where the file says nothing it could be; folders by spelling only. */
 export function settingsOf(raw: unknown): Settings {
-  const said = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
-  const out = { ...DEFAULTS }
-  for (const key of Object.keys(DEFAULTS) as (keyof Settings)[]) {
-    if (Object.hasOwn(said, key) && settingIssue(key, said[key]) === null) (out as Record<string, unknown>)[key] = said[key]
-  }
-  return out
+  return agentSettingsOf(raw, SETTINGS, foldersOf, DEFAULTS)
 }
 
 /**
- * The arguments a project's settings give a session started or resumed here: `--agent`, one of
+ * The arguments a project's settings give a session started or resumed here: one `--add-dir` for each
+ * of `folders` (the project's other folders that are there now, `extraFolders`), and `--agent`, one of
  * `AGENTS`. Nothing for a setting left at its default — the person's own Vibe config decides, as
  * in any terminal. (Vibe keeps the agent a resumed conversation last ran on, whatever is passed.)
  */
-export function sessionFlags(settings: Settings): string[] {
-  return (AGENTS as readonly string[]).includes(settings.agent) ? ['--agent', settings.agent] : []
+export function sessionFlags(settings: Settings, folders: readonly string[] = []): string[] {
+  return [...folderFlags(folders), ...((AGENTS as readonly string[]).includes(settings.agent) ? ['--agent', settings.agent] : [])]
 }
 
 /**

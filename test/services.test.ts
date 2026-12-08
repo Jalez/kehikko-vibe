@@ -226,6 +226,7 @@ function taskWorld() {
     active: async () => ({ known: true, active: [] }),
     newId: () => A,
     settled: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? id : null),
+    topOf: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? { id } : null),
     sessions: async (projectPath) => held.get(projectPath) ?? [],
     environment: () => ({ PATH: '/bin' }),
   }

@@ -113,7 +113,8 @@ framing it: a session belongs to a project, and only a host says which.
   Disconnect this conversation in it), Make own, What this conversation was told, and the settings toggles.
 - **Settings** (Kehikot › Settings): resume conversations cut off by a restart; the model
   (`VIBE_ACTIVE_MODEL`); when Vibe asks before acting (`--agent ask | accept-edits | smart-approve`,
-  or the person's Vibe config). Never `auto-approve`.
+  or the person's Vibe config); other folders sessions may work in (one `--add-dir` each, checked folder
+  by folder). Never `auto-approve`.
 - **Install** from the container, in a terminal the person watches: `uv tool install mistral-vibe`
   when `uv` is here, otherwise the vendor's `curl -LsSf https://mistral.ai/vibe/install.sh | bash`.
   Neither needs admin rights. Signing in is Vibe's own first screen afterwards.

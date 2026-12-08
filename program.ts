@@ -1,3 +1,4 @@
+import { settledTop, topOf, type Lineage, type Top } from 'kehikot-agent-kit/serve/top'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
@@ -165,6 +166,8 @@ export interface Program {
   /** Protocol 2.126.0: the flags that hold a run to reading, added to every start and resume of a conversation that only reads. */
   readOnly?(): string[]
   settled(projectPath: string, id: string, since: number): Promise<string | null>
+  /** The top-level conversation a recorded id belongs to (the kit's sub-agent rule, `topOf`): a sub-agent's is opened as its parent's; `orphan` when that is not here. */
+  topOf(projectPath: string, id: string): Promise<Top | null>
   sessions(projectPath: string, also?: readonly string[]): Promise<Recorded[]>
   install(env?: NodeJS.ProcessEnv): Install
   /** The environment the installer runs in: the one given, with the places `uv` and `curl` live added to PATH. */
@@ -386,6 +389,8 @@ export interface Meta {
   cwd: string
   /** A subagent's session, or one another session started, is not a conversation of the person's. */
   person: boolean
+  /** The session that spawned it, when it is a subagent's (`parent_session_id`): the kit's sub-agent rule opens that one. */
+  parent: string | null
   title: string
   preview: string
   updatedAt: number | null
@@ -406,6 +411,7 @@ export function metaOf(projection: unknown): Meta | null {
     id: s.id,
     cwd: typeof s.cwd === 'string' ? s.cwd : '',
     person: !s.parent_session_id && !s.started_by_session_id,
+    parent: typeof s.parent_session_id === 'string' && SESSION_ID.test(s.parent_session_id) ? s.parent_session_id : null,
     title: typeof s.title === 'string' ? s.title : '',
     preview: typeof s.preview === 'string' ? s.preview : '',
     updatedAt: count(s.updated_at),
@@ -510,11 +516,8 @@ export function headOf(id: string, _held?: ReadonlyMap<string, Recorded>, _live?
   return id
 }
 
-/** A place's name: one line, no control characters, never starting with a dash, short. */
-export function sessionName(words: readonly (string | null | undefined)[]): string {
-  const said = words.map((one) => (one ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' · ')
-  return said.replace(/^-+\s*/, '').slice(0, 120)
-}
+/** A place's name: one line, no control characters, never starting with a dash, short (the agent kit's). */
+export { sessionName } from 'kehikot-agent-kit/serve/names'
 
 /* ------------------------------------------------------------------------ *
  * A new session's id, which Vibe chooses
@@ -540,9 +543,26 @@ export function learnSession(opened: string, session: string): void {
 /** The conversation a run's own id was said to be (`learnSession`), or null. */
 export const learnedSession = (opened: string): string | null => LEARNED.get(opened) ?? null
 
+/** A recorded conversation's parent: the session that spawned it, when its meta names one (`parent_session_id`, a subagent's). */
+const LINEAGE = async (_projectPath: string, id: string): Promise<Lineage | null> => {
+  const file = await recordFile('', id)
+  const parent = file ? (await describe(file))?.meta?.parent : null
+  return parent ? { parent, root: null } : null
+}
+
+/**
+ * Whose a recorded conversation is, for the kit's sub-agent rule: `undefined` when there is no record of it,
+ * `null` for a top-level conversation, its parent for a sub-agent's (`LINEAGE`).
+ */
+export async function lineageOf(projectPath: string, id: string): Promise<Lineage | null | undefined> {
+  const one = id
+  if (!((await recordFile(projectPath, one)))) return undefined
+  return LINEAGE(projectPath, one)
+}
+
+/** The conversation `id` is, once there is a record of it: its top-level conversation (the kit's rule), never a sub-agent's. */
 async function settled(projectPath: string, id: string): Promise<string | null> {
-  const real = LEARNED.get(id) ?? id
-  return (await recordFile(projectPath, real)) ? real : null
+  return settledTop(LEARNED.get(id) ?? id, (one) => lineageOf(projectPath, one))
 }
 
 /* ------------------------------------------------------------------------ *
@@ -793,6 +813,7 @@ export const PROGRAM: Program = {
   fresh,
   resume,
   settled,
+  topOf: (projectPath, id) => topOf(id, (one) => lineageOf(projectPath, one)),
   sessions,
   install,
   installEnvironment,

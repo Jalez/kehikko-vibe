@@ -1,3 +1,5 @@
+import { startFolder } from 'kehikot-agent-kit/serve/folder'
+import { checkFolder, inRecordedFolders } from './runFolder.ts'
 import {
   CONVERSATION_MATCHES,
   LIMITS,
@@ -185,12 +187,15 @@ export async function startTask(raw: unknown, needs: ServiceNeeds): Promise<{ st
   const root = projectRoot(asked.project)
   if (!root.ok) return { status: 200, body: { outcome: 'declined', session: null, why: root.error.slice(0, 400), pending: false } }
   if (!needs.program.find().file) return { status: 200, body: { outcome: 'declined', session: null, why: `${needs.program.name} is not installed on this computer.`, pending: false } }
+  /* Protocol 2.117.0: in the folder it was sent (the space's worktree), or declined in the check's words; never run elsewhere instead. */
+  const where = startFolder(root.value, asked.folder, checkFolder(root.value))
+  if (!where.ok) return { status: 200, body: { outcome: 'declined', session: null, why: where.why.slice(0, 400), pending: false } }
   const place = asked.place ? namedPlace(asked.place) : { epic: null, parts: [], kehikko: null }
   const id = needs.program.newId()
   const body = acceptTask(
     id,
     async () => {
-      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id, asked.title, asked.step, asked.prepare === true)
+      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id, asked.title, asked.step, asked.prepare === true, where.folder)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: started.why.slice(0, 400) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`vibe: ${line}`)) },
@@ -224,7 +229,7 @@ export function serviceDoor(given: Partial<ServiceNeeds> = {}): Before {
     const path = url.pathname
     if (path !== FIND_PATH && path !== BRING_PATH && path !== START_PATH && path !== STOP_PATH) return undefined
     if (request.method !== 'POST') return json(405, { ok: false, error: 'this door takes POST' })
-    const needs: ServiceNeeds = { program: given.program ?? PROGRAM, runs: given.runs ?? theRuns(), vouch: given.vouch ?? ((headers) => vouchHost(headers)), ...(given.report ? { report: given.report } : {}) }
+    const needs: ServiceNeeds = { program: given.program ?? inRecordedFolders(PROGRAM), runs: given.runs ?? theRuns(), vouch: given.vouch ?? ((headers) => vouchHost(headers)), ...(given.report ? { report: given.report } : {}) }
     const vouched = await needs.vouch(request.headers)
     if (!vouched.ok) return json(403, { ok: false, error: vouched.why })
     let body: unknown

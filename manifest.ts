@@ -190,7 +190,8 @@ export const MANIFEST: Manifest = manifestSchema.parse({
       start: '/api/tasks/start',
       view: '/app?session={session}',
       stop: '/api/tasks/stop',
-      takes: ['prepare'],
+      /* `folder` (protocol 2.117.0): a task runs in the space's worktree it was sent, and is resumed there (the kit's `serve/folder`). */
+      takes: ['folder', 'prepare'],
       reads: 'Mistral Vibe runs with its shell, edit, write_file and task tools disabled, on every start and resume; it reads files and searches; its Kehikot doors list it only tools that read.',
     },
     /* Messaging is the host's (protocol 2.96.0); this module delivers to its conversations and places an outside one (`/kehikot-here`). */

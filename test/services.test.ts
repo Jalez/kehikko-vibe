@@ -181,6 +181,30 @@ describe('bring', () => {
     expect(conversationsBringResult.parse(said.body)).toMatchObject({ outcome: 'brought', resumed: true })
   })
 
+  test('the whole space path, the same at every depth: Root, depth 1 and depth 4 are brought, found and taken back there', async () => {
+    const depths = [
+      { epic: null, parts: [], kehikko: 'k1a2b3c4' },
+      { epic: 'thesis', parts: [], kehikko: 'k1a2b3c4', space: ['thesis'] },
+      { epic: 'thesis', parts: ['methods'], kehikko: 'k1a2b3c4', space: ['thesis', 'methods', 'errors', 'retries'] },
+    ]
+    for (const place of depths) {
+      const space = place.space ?? []
+      const dir = project()
+      writeRollout(A, dir, [typed('Fix !4721')])
+      /* Brought there: filed under that space's own key, never its depth-2 ancestor's, and said back as that place. */
+      const brought = await bringConversation({ project: dir, session: A, to: place, from: null }, needs())
+      expect(conversationsBringResult.parse(brought.body)).toEqual({ outcome: 'brought', place, resumed: false, why: '' })
+      expect(homeOf(record(dir), A)).toBe(placeKey({ epic: place.epic, parts: place.parts, space }))
+      /* Found there. */
+      const found = conversationsFindResult.parse((await findConversations({ project: dir, refs: ['!4721'] }, needs())).body)
+      expect(found.conversations.map((one) => one.place)).toEqual([place])
+      /* Taken back from there, by the same place: the compare-and-set matches at every depth. */
+      const undone = await bringConversation({ project: dir, session: A, to: null, from: place }, needs())
+      expect(conversationsBringResult.parse(undone.body).outcome).toBe('brought')
+      expect(homeOf(record(dir), A)).toBeNull()
+    }
+  })
+
   test('a conversation Vibe has no record of is no such session', async () => {
     const dir = project()
     const said = await bringConversation({ project: dir, session: 'e5555555-5555-4555-8555-555555555555', to: WRITING, from: null }, needs())
@@ -318,7 +342,7 @@ describe('start', () => {
     expect(response!.status).toBe(200)
     expect(await response!.json()).toEqual({ outcome: 'started', session: B, why: '', pending: true })
     expect(await report).toEqual({ session: B, conversation: A, outcome: 'started', why: '' })
-    expect(asked).toEqual([[dir, { epic: null, parts: [], kehikko: null }, 'Do it.', 'Adopt !4721']])
+    expect(asked).toEqual([[dir, { epic: null, parts: [], kehikko: null, space: [] }, 'Do it.', 'Adopt !4721']])
   })
 
   test('the route declines at once when Vibe is not installed', async () => {

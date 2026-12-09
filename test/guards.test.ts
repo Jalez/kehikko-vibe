@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -389,9 +389,13 @@ describe('guard.sh, from a session’s own folder', () => {
     test('while Kehikot stays away, the next calls do not wait again; once it answers, they wait again next time', async () => {
       const dir = await kitWith({ origin: await deadUrl() })
       await ran(dir, JSON.stringify(bash('bun test')), { KEHIKOT_GUARD_WAIT: '1' })
+      /* Marked once; while the mark stands it is not written again (an antivirus scans every file written). */
+      const marked = statSync(join(dir, 'kehikot', 'away')).mtimeMs
+      await new Promise((done) => setTimeout(done, 20))
       const started = Date.now()
       const again = await ran(dir, JSON.stringify(bash('bun test')), { KEHIKOT_GUARD_WAIT: '10' })
       expect(Date.now() - started).toBeLessThan(5000)
+      expect(statSync(join(dir, 'kehikot', 'away')).mtimeMs).toBe(marked)
       expect(again.out).toContain('ran without the guards')
       const module = await standIn({ status: 204, body: '' })
       writeFileSync(join(dir, 'kehikot', 'origin'), module.url)

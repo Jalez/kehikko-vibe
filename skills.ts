@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { WELL_KNOWN, missingNeeds, moduleSkillsSchema, needSaid, skillPath, skillTextIssue, type EverywhereSkill, type KehikkoSkill, type ModuleSkill, type ProvidingManifest } from 'kehikot-module-protocol'
 import { originFor, preferred, registryDir } from 'kehikot-module-protocol/serve'
+import { writeWhenChanged, type TextFiles } from 'kehikot-agent-kit/record/quiet'
 
 import { configDirOf, type SessionDoor } from './doorConfig.ts'
 import { ID, PREFERRED_PORT } from './manifest.ts'
@@ -522,6 +523,22 @@ export const hooksFileIn = (dir: string): string => join(dir, '.vibe', 'hooks.to
 /** Where a session's folder keeps what `context.sh` tells the agent after a call ran unguarded. */
 export const UNGUARDED_FILE = join('kehikot', 'unguarded-says')
 
+/** How that line is written: to a temporary file and renamed, as a hook may be reading it; not at all when it says the same (`writeWhenChanged`). */
+const UNGUARDED_FILES: TextFiles = {
+  read: (file) => {
+    try {
+      return readFileSync(file, 'utf8')
+    } catch {
+      return null
+    }
+  },
+  write: (file, text) => {
+    const temporary = `${file}.${process.pid}.tmp`
+    writeFileSync(temporary, text, { mode: 0o600 })
+    renameSync(temporary, file)
+  },
+}
+
 /**
  * Write what `context.sh` tells the agent after a call ran unguarded into a session's folder, 0600,
  * beside its token — at its start and again whenever the work queue the host names changes. A folder
@@ -529,10 +546,7 @@ export const UNGUARDED_FILE = join('kehikot', 'unguarded-says')
  */
 export function writeUnguarded(dir: string, line: string): boolean {
   try {
-    const file = join(dir, UNGUARDED_FILE)
-    const temporary = `${file}.${process.pid}.tmp`
-    writeFileSync(temporary, line, { mode: 0o600 })
-    renameSync(temporary, file)
+    writeWhenChanged(UNGUARDED_FILES, join(dir, UNGUARDED_FILE), line)
     return true
   } catch {
     return false

@@ -328,7 +328,7 @@ describe('its doors', () => {
     expect(skillTextIssue(text, 'kehikot-here')).toBeNull()
     const version = skillDeclarations()[0]!.version
     expect(MANIFEST.declares?.skills).toEqual([{ name: 'kehikot-here', summary: expect.any(String), version }])
-    expect(MANIFEST.declares?.agentSessions).toEqual({ loadsSkills: true, installsSkills: true })
+    expect(MANIFEST.declares?.agentSessions).toEqual({ loadsSkills: true, installsSkills: true, skillPrefix: '/' })
     expect(version).toMatch(/^[0-9a-f]{12}$/)
     /* Vibe names no conversation in its commands' environment: the run this module started does. */
     expect(text).toContain('run=$KEHIKOT_TELL_SESSION')

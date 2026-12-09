@@ -1,3 +1,6 @@
+import { spaceOf } from 'kehikot-agent-kit/page/place'
+import { subSpacesNote } from 'kehikot-agent-kit/serve/sub-spaces'
+import type { SpaceNode } from 'kehikot-module-protocol'
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -76,6 +79,11 @@ export interface ContextNeeds {
   /** The record changed under this project: what `/kehikot-here` calls after it files one. */
   told(projectPath: string, assigned?: { key: string; session: string }): void
   log(line: string): void
+  /**
+   * The project's tree of spaces (`spaces.tree`, `spaces:read`), for the line a start is told about sub-space-driven
+   * work (`kehikot-agent-kit/serve/sub-spaces`): the space's sub-spaces by path. Absent or null: no line.
+   */
+  spacesTree?(projectPath: string): Promise<readonly SpaceNode[] | null>
   /** The session's own folder, which holds the skills it was given (skills.ts), while it runs. */
   kitOf?(token: string): string | null
   /** Run something a moment later: the filing is tried again while Vibe writes its record. Absent: not again. */
@@ -381,14 +389,18 @@ export async function context(asked: { event: string; session: string; token: st
   const restarted = restartedSince(bootFile(file), needs.boot ?? BOOT)
   const note = restarted ? restartNote((await needs.workQueue?.().catch(() => null)) ?? null, RECONNECT) : null
   if (notes.text === null) return note ? { hook_specific_output: { additional_context: note } } : null
-  const text = notes.kind === 'start' ? withSkills(notes.text, token, needs) : notes.text
+  /* Sub-space-driven work (Jalez/kehikko#579): a start names the space's sub-spaces by path and where work that belongs to one goes, the same line in every agent module (`kehikot-agent-kit/serve/sub-spaces`). */
+  const where = input.place ? spaceOf({ epic: input.place.epic, parts: input.place.parts.map((one) => one.id), space: input.place.space ?? null }) : null
+  const subSpaces = where ? subSpacesNote((await needs.spacesTree?.(projectPath).catch(() => null)) ?? null, where, input.hostDoor ?? null) : null
+  const withSubSpaces = (said: string): string => (subSpaces ? `${said}\n${subSpaces}` : said)
+  const text = notes.kind === 'start' ? withSkills(withSubSpaces(notes.text), token, needs) : notes.text
   const at = Date.now()
   const said: Said = notes.kind === 'start' || !told?.said ? { start: { at, text }, changes: [] } : { start: told.said.start, changes: [...told.said.changes, { at, text }].slice(-SAID_CHANGES) }
   writeTold(file, { ...notes.told, said })
   /* For a /clear: the session made next reads its folder's AGENTS.md again. */
   /* Without the messages, and what its work met on the board: they were said once, at this prompt, and a /clear must not say them again. */
   const whole = sessionNotes({ ...input, messages: null, messagesMore: 0, board: input.board ? { ...input.board, met: [] } : null }, 'start', null).text
-  if (whole !== null) writeNotes(needs.kitOf?.(token) ?? null, withSkills(whole, token, needs))
+  if (whole !== null) writeNotes(needs.kitOf?.(token) ?? null, withSkills(withSubSpaces(whole), token, needs))
   return { hook_specific_output: { additional_context: note ? `${text}\n\n${note}` : text } }
 }
 

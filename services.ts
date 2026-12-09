@@ -18,10 +18,11 @@ import { acceptTask, vouchHost, type Before } from 'kehikot-module-protocol/serv
 
 import { freshToken } from './doorConfig.ts'
 import { ID } from './manifest.ts'
-import { placeOf, theRuns, type Runs } from './live.ts'
+import { theRuns, type Runs } from './live.ts'
+import { conversationPlace, placeOfConversation } from 'kehikot-agent-kit/page/place'
 import { placeKey } from './place.ts'
 import { PROGRAM, type Program } from './program.ts'
-import { assign, disconnect, homeOf, projectRoot, readPlaces, recordedIds, tokenFor, type NamedPlace, type Places } from './record.ts'
+import { assign, disconnect, homeOf, placeAt, projectRoot, readPlaces, recordedIds, tokenFor, type Places } from './record.ts'
 
 /**
  * The two services Kehikot itself calls on this module (protocol 2.88.0), when a person adopts a
@@ -64,19 +65,15 @@ export interface ServiceNeeds {
 }
 
 
-/** A protocol place as this module's record names one: the kehikko by its key, the parts sorted. */
-export function namedPlace(place: ConversationPlace): NamedPlace {
-  return { epic: place.epic, parts: [...place.parts], kehikko: place.kehikko ? { key: place.kehikko } : null }
-}
-
-/** Where a conversation is filed in a record, as the protocol says a place: null for none, or for a place filed under an old row number the protocol cannot name. */
+/**
+ * Where a conversation is filed in a record, as the protocol says a place (the kit's `conversationPlace`): its
+ * whole space path at every depth; null for none. A kehikko the record knows only by an older host's row number
+ * has no key to say: it is said as none. The kehikko said is the one written beside the space's key (`placeAt`).
+ */
 function filedAt(places: Places, id: string): { key: string | null; place: ConversationPlace | null } {
   const key = homeOf(places, id)
-  if (!key || !Object.hasOwn(places.places, key)) return { key: null, place: null }
-  const named = placeOf(places.places[key]!)
-  const kehikko = named.kehikko && 'key' in named.kehikko ? named.kehikko.key : null
-  if (named.kehikko && !kehikko) return { key, place: null }
-  return { key, place: { epic: named.epic, parts: named.parts, kehikko } }
+  const place = key && Object.hasOwn(places.places, key) ? placeAt(places, key) : null
+  return key && place ? { key, place: conversationPlace(place) } : { key: null, place: null }
 }
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -159,11 +156,11 @@ export async function bringConversation(raw: unknown, needs: ServiceNeeds): Prom
   const fresh = readPlaces(project)
   if (!fresh.ok) return answer('declined', null, fresh.error)
   const now = filedAt(fresh.value, id)
-  const fromKey = asked.from ? placeKey(namedPlace(asked.from)) : null
+  const fromKey = asked.from ? placeKey(placeOfConversation(asked.from)) : null
   if (now.key !== fromKey) return answer('elsewhere', now.place, now.key ? 'It is filed under another place.' : 'It is filed under no place.')
-  const toKey = asked.to ? placeKey(namedPlace(asked.to)) : null
+  const toKey = asked.to ? placeKey(placeOfConversation(asked.to)) : null
   if (toKey === now.key) return answer('brought', now.place)
-  const written = asked.to ? assign(project, namedPlace(asked.to), id) : disconnect(project, id)
+  const written = asked.to ? assign(project, placeOfConversation(asked.to), id) : disconnect(project, id)
   if (!written.ok) return answer('declined', now.place, written.error)
   /* Its token, so the doors of a session this module gives them to know its place now (as here.ts). */
   if (asked.to) tokenFor(project, id, freshToken)
@@ -190,7 +187,7 @@ export async function startTask(raw: unknown, needs: ServiceNeeds): Promise<{ st
   /* Protocol 2.117.0: in the folder it was sent (the space's worktree), or declined in the check's words; never run elsewhere instead. */
   const where = startFolder(root.value, asked.folder, checkFolder(root.value))
   if (!where.ok) return { status: 200, body: { outcome: 'declined', session: null, why: where.why.slice(0, 400), pending: false } }
-  const place = asked.place ? namedPlace(asked.place) : { epic: null, parts: [], kehikko: null }
+  const place = placeOfConversation(asked.place)
   const id = needs.program.newId()
   const body = acceptTask(
     id,

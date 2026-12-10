@@ -338,7 +338,7 @@ describe('start', () => {
       program: { ...PROGRAM, find: () => ({ file: '/fake/bin/vibe', looked: [], usual: [] }), newId: () => B },
       report: { env: { KEHIKOT_HOST: 'http://127.0.0.1:4170' }, fetch, log: () => {} },
     })
-    const response = await door(new Request(`http://127.0.0.1${START_PATH}`, { method: 'POST', body: JSON.stringify({ project: dir, brief: 'Do it.', place: null, title: 'Adopt !4721' }) }), { url: new URL(`http://127.0.0.1${START_PATH}`), asker: 'program', ticket: null })
+    const response = await door(new Request(`http://127.0.0.1${START_PATH}`, { method: 'POST', body: JSON.stringify({ project: dir, brief: 'Do it.', place: null, title: 'Adopt !4721' }) }), { url: new URL(`http://127.0.0.1${START_PATH}`), asker: 'program', ticket: null, secret: true, session: true })
     expect(response!.status).toBe(200)
     expect(await response!.json()).toEqual({ outcome: 'started', session: B, why: '', pending: true })
     expect(await report).toEqual({ session: B, conversation: A, outcome: 'started', why: '' })
@@ -347,7 +347,7 @@ describe('start', () => {
 
   test('the route declines at once when Vibe is not installed', async () => {
     const door = serviceDoor({ ...needs(), program: { ...PROGRAM, find: () => ({ file: null, looked: [], usual: [] }) } })
-    const response = await door(new Request(`http://127.0.0.1${START_PATH}`, { method: 'POST', body: JSON.stringify({ project: project(), brief: 'Do it.', place: null, title: 't' }) }), { url: new URL(`http://127.0.0.1${START_PATH}`), asker: 'program', ticket: null })
+    const response = await door(new Request(`http://127.0.0.1${START_PATH}`, { method: 'POST', body: JSON.stringify({ project: project(), brief: 'Do it.', place: null, title: 't' }) }), { url: new URL(`http://127.0.0.1${START_PATH}`), asker: 'program', ticket: null, secret: true, session: true })
     expect(await response!.json()).toMatchObject({ outcome: 'declined', session: null, pending: false })
   })
 })
@@ -367,14 +367,14 @@ describe('only the host', () => {
   test.each([FIND_PATH, BRING_PATH, START_PATH])('%s refuses a request the host does not vouch for', async (path) => {
     /* The real vouching: the scratch host at KEHIKOT_ORIGINS (port 9) answers nothing. */
     const door = serviceDoor({ ...needs(), vouch: undefined } as Partial<ServiceNeeds>)
-    const bare = await door(ask(path), { url: new URL(`http://127.0.0.1${path}`), asker: 'program', ticket: null })
+    const bare = await door(ask(path), { url: new URL(`http://127.0.0.1${path}`), asker: 'program', ticket: null, secret: true, session: true })
     expect(bare!.status).toBe(403)
-    const posing = await door(ask(path, { 'x-kehikot-caller': 'kehikko', 'x-kehikot-pass': 'p'.repeat(43) }), { url: new URL(`http://127.0.0.1${path}`), asker: 'program', ticket: null })
+    const posing = await door(ask(path, { 'x-kehikot-caller': 'kehikko', 'x-kehikot-pass': 'p'.repeat(43) }), { url: new URL(`http://127.0.0.1${path}`), asker: 'program', ticket: null, secret: true, session: true })
     expect(posing!.status).toBe(403)
   })
 
   test('anything else is handed on unread', async () => {
     const door = serviceDoor(needs())
-    expect(await door(ask('/api/place'), { url: new URL('http://127.0.0.1/api/place'), asker: 'program', ticket: null })).toBeUndefined()
+    expect(await door(ask('/api/place'), { url: new URL('http://127.0.0.1/api/place'), asker: 'program', ticket: null, secret: true, session: true })).toBeUndefined()
   })
 })

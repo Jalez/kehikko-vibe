@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { NOTES_MESSAGES_MOST, agentMessageSchema, agentChangesSchema, hostChangesSchema, type HostChanges, type AgentMessage, LIMITS, everywhereSkillSchema, type EverywhereSkill, kehikkoSkillsSchema, type KehikkoSkill, placedGuardsSchema, type PlacedGuard, oneLine, type AbsentModule, type SessionModule, noticeBoardSchema, type NoticeBoard } from 'kehikot-module-protocol'
-import { askedHosts, loopbackOrigin, doorUrl, stableDoors, startingHost } from 'kehikot-module-protocol/serve'
+import { LAUNCH_SECRET_ENV, askedHosts, launchHeaders, launchSecret, loopbackOrigin, doorUrl, stableDoors, startingHost } from 'kehikot-module-protocol/serve'
 
 import { ID } from './manifest.ts'
 import { PLACE_TOKEN } from './record.ts'
@@ -160,7 +160,8 @@ export async function hostPlace(asked: DoorsAsked, options: { env?: Record<strin
     try {
       const response = await (options.fetch ?? fetch)(`${origin}/host/place`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        /* A program's write to the host: it carries the launch key (protocol 2.148.0), none from an older host. */
+        headers: { 'content-type': 'application/json', ...launchHeaders(launchSecret(options.env ?? process.env)) },
         body: JSON.stringify({ module: ID, token: asked.token, project: asked.projectPath, projectId: asked.projectId, kehikko: asked.kehikko, messages: asked.messages !== false, ...(asked.notices ? { notices: true } : {}) }),
         signal: control.signal,
       })
@@ -277,15 +278,24 @@ export const MCP_ENV = 'VIBE_MCP_SERVERS'
  * not listed like its arguments are. The token is a pointer, not a credential (protocol 2.4.0,
  * `PLACE_PARAM`): it names one conversation's record and grants nothing a call could not do by
  * naming the place.
+ *
+ * ## The launch key is named, not written
+ *
+ * A host that keeps a launch secret (protocol 2.148.0) answers a door only with it, as the bearer
+ * token. Each door says where Vibe finds it — `api_key_env: "KEHIKOT_LAUNCH_SECRET"`, sent as
+ * `Authorization: Bearer {token}` (`api_key_header`, `api_key_format`; Vibe's MCP servers
+ * documentation) — and the session runs with this module's environment (`personEnv` keeps the
+ * variable). Without a secret (an older host) the doors are as they were.
  */
-export function doorEnv(doors: readonly SessionDoor[], env: NodeJS.ProcessEnv = {}): Record<string, string> {
+export function doorEnv(doors: readonly SessionDoor[], env: NodeJS.ProcessEnv = {}, secret: string | null = launchSecret()): Record<string, string> {
   const seen = new Set<string>()
   const servers: Record<string, unknown>[] = []
+  const key = secret ? { api_key_env: LAUNCH_SECRET_ENV, api_key_header: 'Authorization', api_key_format: 'Bearer {token}' } : {}
   for (const door of doors) {
     const name = serverName(door.name)
     if (seen.has(name)) continue
     seen.add(name)
-    servers.push({ name, transport: door.transport === 'sse' ? 'http' : 'streamable-http', url: door.url })
+    servers.push({ name, transport: door.transport === 'sse' ? 'http' : 'streamable-http', url: door.url, ...key })
   }
   if (!servers.length) return {}
   let theirs: unknown = null

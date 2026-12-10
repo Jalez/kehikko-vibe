@@ -14,7 +14,9 @@ and cannot do here.
   environment. The folder goes with the session (`removeKit`), and a stopped process's folders at the
   next start (`sweepKits`).
 - **Never** `--auto-approve`, `--yolo`, `--trust`, or the `auto-approve` agent. The person's Settings
-  choose `ask`, `accept-edits` or `smart-approve`, or leave it to their Vibe config.
+  choose `ask`, `accept-edits` or `smart-approve`, or leave it to their Vibe config; and, for runs
+  Kehikot starts for a space only (`task` in the record), `--approval-policy smart-approve` or
+  `accept-edits` (`spaceRunMode`), never over a read-only run.
 - **State is what Vibe says on its terminal** (OSC 7501, `status.ts`): the pty answers its query and
   reads its reports. Hooks (`post_tool`, `post_agent`) only name the conversation, end a turn for a
   research tag, and carry what changed (`context.sh`). Never read the screen to guess a state.

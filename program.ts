@@ -8,6 +8,8 @@ import { delimiter, join } from 'node:path'
 
 import { personEnv } from 'kehikot-module-protocol/serve'
 
+import { SPACE_RUN_MODES } from './settings.ts'
+
 /**
  * The program this module opens, and everything that is specific to it.
  *
@@ -40,13 +42,19 @@ import { personEnv } from 'kehikot-module-protocol/serve'
  * starts (`startTask`), as the first prompt of the conversation started for it. And no flag that widens
  * what the program may do: never `--auto-approve`/`--yolo`, never `--trust`. A session opened here
  * has exactly the permissions `vibe` would have in any terminal in that folder, with the agent the
- * person chose in Settings (`--agent`, never `auto-approve`).
+ * person chose in Settings (`--agent`, never `auto-approve`). A conversation Kehikot starts for a
+ * space runs with the approval policy the person chose for those instead ("Permission mode for runs
+ * that spaces start", `--approval-policy smart-approve` unless changed; `permits`), never one they
+ * open; one that only reads stays held to reading whatever that says.
  *
  * ## Every command line this module ever runs, and it is the whole list
  *
  *     vibe --help                                      once per binary: which flags it has
  *     vibe [<brief>] --add-dir <kit> [--agent <a>]     a new session
  *     vibe --resume <id> [<line>] --add-dir <kit> …    a session nothing else holds
+ *
+ * A run for a space has `--approval-policy <p>` in place of `--agent <a>` (`smart-approve` or
+ * `accept-edits`, only one this copy's help lists).
  *
  * Everything per run rides on two of Vibe's own mechanisms, and `~/.vibe` is never written:
  *
@@ -87,6 +95,8 @@ export interface Able {
   backgrounds?: boolean
   /** Whether this copy can be held to reading (`--disabled-tools`): what a conversation that only reads is run with (`readOnly`, protocol 2.126.0). */
   reads?: boolean
+  /** The approval policies this copy's `--approval-policy` lists, as its help spells them: what `permits` may pass. */
+  policies?: string[]
 }
 
 /** A session started or woken in the background, or why not. Vibe never is: the type stays for the interface. */
@@ -165,6 +175,11 @@ export interface Program {
   resume(id: string, name?: string, line?: string): string[]
   /** Protocol 2.126.0: the flags that hold a run to reading, added to every start and resume of a conversation that only reads. */
   readOnly?(): string[]
+  /**
+   * The flags that run a conversation Kehikot started for a space with the approval policy the person chose for those
+   * (`spaceRunMode`): none for a policy this copy does not list (`Able.policies`), and never `auto-approve`.
+   */
+  permits?(mode: string, able: Pick<Able, 'policies'>): string[]
   settled(projectPath: string, id: string, since: number): Promise<string | null>
   /** The top-level conversation a recorded id belongs to (the kit's sub-agent rule, `topOf`): a sub-agent's is opened as its parent's; `orphan` when that is not here. */
   topOf(projectPath: string, id: string): Promise<Top | null>
@@ -298,6 +313,33 @@ const NEEDS: readonly { said: string; test: RegExp }[] = [
 const READS = /--disabled-tools\b/
 export const READ_ONLY_DISABLED = ['bash', 'bash_stdin', 'bash_log_file', 'git_bash', 'git_bash_stdin', 'git_bash_log_file', 'powershell', 'powershell_stdin', 'powershell_log_file', 'edit', 'write_file', 'task'] as const
 
+/**
+ * The approval policies a copy's help lists for `--approval-policy` (Vibe 3.2.0, where agents and approval policies were
+ * split). From the help of the copy installed on 2026-12-10:
+ *
+ *     --approval-policy <NAME>
+ *             Approval policy to use (ask, accept-edits, smart-approve, auto-approve, or custom). Defaults to the 'default_approval_policy' config setting
+ *
+ * The list may wrap over lines, so everything up to the closing parenthesis is read; "or custom" is no policy. None for
+ * a help without the flag (Vibe 3.0.4 had only `--agent`).
+ */
+export function approvalPolicies(help: string): string[] {
+  const listed = /--approval-policy <[^>]*>[^(]*\(([^)]*)\)/.exec(help)?.[1] ?? ''
+  return listed
+    .split(/,|\bor\b/)
+    .map((one) => one.trim())
+    .filter((one) => /^[a-z][a-z-]{0,31}$/.test(one) && one !== 'custom')
+}
+
+/**
+ * `--approval-policy <mode>` for a conversation Kehikot started for a space (`spaceRunMode` in settings.ts): nothing for
+ * a policy this copy does not list, and never `auto-approve`, which approves every call.
+ */
+export function spaceRunFlags(mode: string, able: Pick<Able, 'policies'>): string[] {
+  if (mode === 'auto-approve' || !(SPACE_RUN_MODES as readonly string[]).includes(mode) || !able.policies?.includes(mode)) return []
+  return ['--approval-policy', mode]
+}
+
 const able = new Map<string, Able>()
 
 /**
@@ -328,11 +370,11 @@ async function supports(file: string): Promise<Able> {
   if (known) return known
   const help = await answered(file, ['--help'], environment())
   let said: Able
-  if (!help) said = { ok: true, missing: null, tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false, reads: false }
+  if (!help) said = { ok: true, missing: null, tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false, reads: false, policies: [] }
   else {
     const missing = NEEDS.find((one) => !one.test.test(help))?.said ?? null
     const adds = /--add-dir\b/.test(help)
-    said = { ok: missing === null, missing, tells: adds, lists: true, names: false, configures: adds, plugins: adds, backgrounds: false, reads: READS.test(help) }
+    said = { ok: missing === null, missing, tells: adds, lists: true, names: false, configures: adds, plugins: adds, backgrounds: false, reads: READS.test(help), policies: approvalPolicies(help) }
   }
   able.set(stamp, said)
   return said
@@ -808,6 +850,7 @@ export const PROGRAM: Program = {
   find,
   supports,
   readOnly: () => READ_ONLY_DISABLED.flatMap((tool) => ['--disabled-tools', tool]),
+  permits: spaceRunFlags,
   newId: () => randomUUID(),
   isId: (id) => SESSION_ID.test(id),
   fresh,

@@ -114,7 +114,12 @@ framing it: a session belongs to a project, and only a host says which.
 - **Settings** (Kehikot › Settings): resume conversations cut off by a restart; the model
   (`VIBE_ACTIVE_MODEL`); when Vibe asks before acting (`--agent ask | accept-edits | smart-approve`,
   or the person's Vibe config); other folders sessions may work in (one `--add-dir` each, checked folder
-  by folder). Never `auto-approve`.
+  by folder); the permission mode for runs that spaces start (`spaceRunMode`: `smart-approve` unless
+  changed, `accept-edits`, or `yours` for the setting above; passed as `--approval-policy` only to a
+  conversation Kehikot started for a space through `agent.tasks`, at every start and resume, never to
+  one the person opens, never over one that only reads, and only a policy the installed Vibe lists in
+  its help). Vibe keeps the policy a conversation had at its first message, so a resume changes nothing
+  for one already under way. Never `auto-approve`.
 - **Install** from the container, in a terminal the person watches: `uv tool install mistral-vibe`
   when `uv` is here, otherwise the vendor's `curl -LsSf https://mistral.ai/vibe/install.sh | bash`.
   Neither needs admin rights. Signing in is Vibe's own first screen afterwards.

@@ -6,7 +6,7 @@
  * never talks to any model.
  *
  *   --help                 what `supports` reads. STANDIN_OLD=1: no `--resume`; STANDIN_NOHOOKS=1: no `--add-dir`.
- *   [--resume <id> [line]] [--add-dir <dir>]… [--agent <a>]   a session.
+ *   [--resume <id> [line]] [--add-dir <dir>]… [--agent <a>] [--approval-policy <p>]   a session.
  *
  * Doors come from `VIBE_MCP_SERVERS`; an added folder's `AGENTS.md` is printed (`notes:`) as what
  * the session was told. Typed lines:
@@ -43,6 +43,8 @@ if (argv[0] === '--help') {
   if (!process.env.STANDIN_OLD) out('      --resume [<RESUME>]  Resume a session. Without SESSION_ID, shows an interactive picker.\n')
   if (!process.env.STANDIN_NOHOOKS) out('      --add-dir <ADD_DIR>  Additional working directory for file access. Repeat the flag.\n')
   out('      --agent <NAME>       Agent to use\n  -v, --version            Show version and exit.\n')
+  /* Vibe 3.2.0's, wrapped as its help wraps it; STANDIN_NOPOLICY=1: a copy from before agents and policies were split. */
+  if (!process.env.STANDIN_NOPOLICY) out('      --approval-policy <NAME>\n          Approval policy to use (ask, accept-edits, smart-approve,\n          auto-approve, or custom). Defaults to the \'default_approval_policy\' config setting\n')
   if (!process.env.STANDIN_NOREADS) out('      --disabled-tools <DISABLED_TOOLS>  Disable specific tools after --enabled-tools filtering. Repeat the flag\n')
   process.exit(0)
 }
@@ -77,6 +79,8 @@ for (let i = 0; i < argv.length; i++) {
   const one = argv[i]!
   if (one === '--add-dir') adds.push(argv[++i] ?? '')
   else if (one === '--agent') agent = argv[++i] ?? null
+  /* Taken when its help says it; the policy only changes what the real one asks before a tool. */
+  else if (one === '--approval-policy' && !process.env.STANDIN_NOPOLICY) i++
   else if (one === '--resume') resume = argv[++i] ?? null
   /* Taken as the real one takes it when its help says it (protocol 2.126.0); this stand-in has those tools only by name. */
   else if (one === '--disabled-tools' && !process.env.STANDIN_NOREADS) i++

@@ -22,9 +22,22 @@ export const SETTINGS_FILE = `${KEHIKOT_DIR}/vibe/settings.json`
 /** The agents (approval modes) Vibe 3.0.4 ships that this module may start a session with. Never `auto-approve`. */
 export const AGENTS = ['ask', 'accept-edits', 'smart-approve'] as const
 
+/**
+ * "Permission mode for runs that spaces start" (`spaceRunMode`): the approval policy a conversation Kehikot starts for
+ * a space (`agent.tasks`'s `start`: start_in_space, a plan's step) is run with, as `--approval-policy` (`spaceRunFlags`
+ * in program.ts), at every start and resume. This value is the person's own choice for every session (the `agent`
+ * setting above, or their Vibe config): today's behaviour. A conversation the person opens never gets it, and one that
+ * only reads stays held to reading. `auto-approve` is never offered, and a file naming it reads as the default.
+ */
+export const SPACE_RUN_YOURS = 'yours'
+
+/** The approval policies a run that a space starts may be given. Never `auto-approve`. */
+export const SPACE_RUN_MODES = ['smart-approve', 'accept-edits'] as const
+
 /*
  * The common ones — resume, the model, other folders, the protocol's three — are the agent kit's
- * (`agentSettingFields`), in the one order every agent module uses; the agent is Vibe's own, after the model.
+ * (`agentSettingFields`), in the one order every agent module uses; the agent is Vibe's own, after the model,
+ * and the mode for runs that spaces start after the kit's own.
  */
 export const SETTINGS: SettingField[] = agentSettingFields(
   {
@@ -49,14 +62,31 @@ export const SETTINGS: SettingField[] = agentSettingFields(
       personOnly: true,
     },
   ]),
+  settingsDeclarationSchema.parse([
+    {
+      key: 'spaceRunMode',
+      label: 'Permission mode for runs that spaces start',
+      description:
+        'For conversations Kehikot starts for a space, never for ones you open. Nobody is watching those, so a question about a tool stops one until you answer it. A run that only reads stays read-only whatever this says. Applies when a run starts; Vibe keeps the policy a conversation started with.',
+      type: 'choice',
+      choices: [
+        { value: SPACE_RUN_YOURS, label: 'Your default: as "When Vibe asks before acting" says; it usually stalls' },
+        { value: 'smart-approve', label: 'Smart approve: safe calls run unasked; risky ones refused, seldom asked' },
+        { value: 'accept-edits', label: 'Accept edits: edits files freely; asks before other tools, so it stalls' },
+      ],
+      default: 'smart-approve',
+      personOnly: true,
+    },
+  ]),
 )
 
-/** A project's settings for this module: the agent kit's shape, and Vibe's agent. */
+/** A project's settings for this module: the agent kit's shape, Vibe's agent, and the mode for runs that spaces start. */
 export interface Settings extends AgentSettings {
   agent: string
+  spaceRunMode: string
 }
 
-export const DEFAULTS: Settings = { resumeCutOff: AGENT_DEFAULTS.resumeCutOff, model: AGENT_DEFAULTS.model, agent: 'default', folders: [], wakeOnMessages: AGENT_DEFAULTS.wakeOnMessages, actOnMessages: AGENT_DEFAULTS.actOnMessages, remindTurnEnd: AGENT_DEFAULTS.remindTurnEnd }
+export const DEFAULTS: Settings = { resumeCutOff: AGENT_DEFAULTS.resumeCutOff, model: AGENT_DEFAULTS.model, agent: 'default', folders: [], wakeOnMessages: AGENT_DEFAULTS.wakeOnMessages, actOnMessages: AGENT_DEFAULTS.actOnMessages, remindTurnEnd: AGENT_DEFAULTS.remindTurnEnd, spaceRunMode: 'smart-approve' }
 
 /** Why `value` cannot be setting `key`, or null: the kit's one check, the folders by `foldersIssue`. */
 export function settingIssue(key: string, value: unknown): string | null {
@@ -74,8 +104,9 @@ export function settingsOf(raw: unknown): Settings {
  * `AGENTS`. Nothing for a setting left at its default — the person's own Vibe config decides, as
  * in any terminal. (Vibe keeps the agent a resumed conversation last ran on, whatever is passed.)
  */
-export function sessionFlags(settings: Settings, folders: readonly string[] = []): string[] {
-  return [...folderFlags(folders), ...((AGENTS as readonly string[]).includes(settings.agent) ? ['--agent', settings.agent] : [])]
+export function sessionFlags(settings: Settings, folders: readonly string[] = [], policy: readonly string[] = []): string[] {
+  /* A run a space started is given its own policy (`policy`, `--approval-policy`): the agent setting, which names a policy, is then left out, so the two never meet. */
+  return [...folderFlags(folders), ...(policy.length ? policy : (AGENTS as readonly string[]).includes(settings.agent) ? ['--agent', settings.agent] : [])]
 }
 
 /**

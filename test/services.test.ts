@@ -126,6 +126,17 @@ describe('bring', () => {
     expect(isDetached(record(dir), A)).toBe(true)
   })
 
+  test('re-filed from one place to another, the old place lets it go (#817)', async () => {
+    const dir = project()
+    writeRollout(A, dir, [typed('Fix !4721')])
+    assign(dir, named(REVIEW), A)
+    const said = await bringConversation({ project: dir, session: A, to: WRITING, from: REVIEW }, needs())
+    expect(conversationsBringResult.parse(said.body)).toMatchObject({ outcome: 'brought' })
+    expect(record(dir).places[placeKey(named(REVIEW))]?.sessions).toEqual([])
+    expect(record(dir).places[placeKey(named(REVIEW))]?.own).toBeUndefined()
+    expect(homeOf(record(dir), A)).toBe(placeKey(named(WRITING)))
+  })
+
   test('one filed under another place is never moved: elsewhere, with where it is', async () => {
     const dir = project()
     writeRollout(A, dir, [typed('Fix !4721')])

@@ -160,7 +160,8 @@ export async function bringConversation(raw: unknown, needs: ServiceNeeds): Prom
   if (now.key !== fromKey) return answer('elsewhere', now.place, now.key ? 'It is filed under another place.' : 'It is filed under no place.')
   const toKey = asked.to ? placeKey(placeOfConversation(asked.to)) : null
   if (toKey === now.key) return answer('brought', now.place)
-  const written = asked.to ? assign(project, placeOfConversation(asked.to), id) : disconnect(project, id)
+  /* The place it leaves lets it go (#817): its Inbox line and its container follow it. */
+  const written = asked.to ? assign(project, placeOfConversation(asked.to), id, { leaving: now.key }) : disconnect(project, id)
   if (!written.ok) return answer('declined', now.place, written.error)
   /* Its token, so the doors of a session this module gives them to know its place now (as here.ts). */
   if (asked.to) tokenFor(project, id, freshToken)

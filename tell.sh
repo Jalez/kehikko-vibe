@@ -42,6 +42,13 @@ case $port in '' | *[!0-9]*) exit 0 ;; esac
 case $secret in '' | *[!0-9a-f]*) exit 0 ;; esac
 case $session in '' | *[!0-9a-f-]*) exit 0 ;; esac
 [ ${#port} -le 5 ] && [ ${#secret} -le 128 ] && [ ${#session} -le 64 ] && [ ${#event} -le 40 ] || exit 0
+# Kehikot's launch key (protocol 2.148.0), which the module's doors ask of every write: in this session's
+# environment when Kehikot started it, checked for its spelling, and sent on curl's config pipe, never argv.
+launch=${KEHIKOT_LAUNCH_SECRET-}
+case $launch in *[!A-Za-z0-9_-]*) launch= ;; esac
+launched=
+[ -z "$launch" ] || launched="header = \"authorization: Bearer $launch\""
+keyed() { printf 'header = "x-module-ticket: %s"\n%s\n' "$1" "$launched"; }
 
 # By its full name, so that nothing a project puts on PATH is run in its place.
 curl=/usr/bin/curl
@@ -77,7 +84,7 @@ extra=
 [ -n "$agent" ] && extra="&agent=$agent"
 [ -n "$kind" ] && extra="$extra&type=$kind"
 
-printf 'header = "x-module-ticket: %s"\n' "$secret" |
+keyed "$secret" |
   "$curl" -q --config - --silent --max-time 2 --connect-timeout 1 --noproxy '*' --output /dev/null \
     --request POST "http://127.0.0.1:$port/api/state?event=$event&session=$session$extra" >/dev/null 2>&1
 

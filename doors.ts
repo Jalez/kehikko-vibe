@@ -124,6 +124,7 @@ const settings = settingsDoor({
     const issue = settingIssue(key, value)
     if (issue) return issue
     const written = writeSettings(root.value, { ...readSettings(root.value), [key]: value })
+    if (written.ok) theRuns().settingsSaved(root.value)
     return written.ok ? null : written.error
   },
 })
@@ -396,7 +397,7 @@ export async function listing(
     const kept = Object.hasOwn(read.value.sessions, id) ? read.value.sessions[id] : undefined
     const keptAt = kept?.lastActive ? Date.parse(kept.lastActive) : NaN
     const said = known.get(id)
-    const label = runs.titled(id, said) || run?.label || kept?.label || ''
+    const label = runs.titled(id, said, kept) || run?.label || kept?.label || ''
     return {
       id,
       label,
@@ -777,7 +778,7 @@ export async function answer(
   /* `agent.delivery` (protocol 2.96.0): the host knocks after it keeps a message in a project, and the
      module delivers to the conversations it runs there that have messages waiting (`messageDelivery`).
      The knock grants nothing: what a session may read is the host's to say when this module asks. */
-  if (path === DELIVER_PATH) return deliveryReply(method, body, async () => (await theRuns().delivery?.tick()) ?? 0)
+  if (path === DELIVER_PATH) return deliveryReply(method, body, async (_project, knock) => (await theRuns().delivery?.tick(knock.sessions)) ?? 0) // only the sessions the knock names (protocol 2.162.0)
 
   /* `/kehikot-here`, typed by a person in a Vibe conversation (see here.ts): the skill
      posts the conversation's own id. A program's door, with no ticket, so the id is a claim, and
@@ -881,6 +882,8 @@ export async function answer(
       if (issue) return bad(issue)
     }
     const written = writeSettings(project, { ...readSettings(project), ...Object.fromEntries(change) })
+    const root = projectRoot(project)
+    if (written.ok && root.ok) theRuns().settingsSaved(root.value)
     return written.ok ? ok({ ok: true, settings: written.value }) : bad(written.error)
   }
 
@@ -897,7 +900,7 @@ export async function answer(
   if (path === '/api/restart' && method === 'POST') {
     const id = typeof body?.session === 'string' ? body.session : ''
     if (!PROGRAM.isId(id)) return bad('that is not a session id')
-    const done = theRuns().restartIn(id, body?.why === 'doors' ? 'doors' : 'moved')
+    const done = theRuns().restartIn(id, body?.why === 'doors' ? 'doors' : body?.why === 'folders' ? 'folders' : 'moved')
     return done === true ? ok({ ok: true }) : bad(done, 409)
   }
 

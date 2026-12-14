@@ -58,7 +58,7 @@ export const STOP_PATH = '/api/tasks/stop'
 /** What the services need, so a test can stand each in. */
 export interface ServiceNeeds {
   program: Program
-  runs: Pick<Runs, 'find' | 'running' | 'told' | 'startTask' | 'sessionOf' | 'stopTask'>
+  runs: Pick<Runs, 'find' | 'holding' | 'running' | 'told' | 'startTask' | 'sessionOf' | 'stopTask'>
   vouch: (headers: Headers) => Promise<{ ok: true } | { ok: false; why: string }>
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
   report?: { env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (line: string) => void }
@@ -160,10 +160,13 @@ export async function bringConversation(raw: unknown, needs: ServiceNeeds): Prom
   if (now.key !== fromKey) return answer('elsewhere', now.place, now.key ? 'It is filed under another place.' : 'It is filed under no place.')
   const toKey = asked.to ? placeKey(placeOfConversation(asked.to)) : null
   if (toKey === now.key) return answer('brought', now.place)
-  const written = asked.to ? assign(project, placeOfConversation(asked.to), id) : disconnect(project, id)
+  /* The place it leaves lets it go (#817): its Inbox line and its container follow it. */
+  const written = asked.to ? assign(project, placeOfConversation(asked.to), id, { leaving: now.key }) : disconnect(project, id)
   if (!written.ok) return answer('declined', now.place, written.error)
   /* Its token, so the doors of a session this module gives them to know its place now (as here.ts). */
   if (asked.to) tokenFor(project, id, freshToken)
+  /* A running conversation follows at once: its hooks and guards take the new place from its next prompt. */
+  if (asked.to) needs.runs.holding(id, placeOfConversation(asked.to))
   needs.runs.told(project, asked.to ? { key: toKey!, session: id } : undefined)
   const resumed = Boolean(held && !held.ended && held.token)
   return answer('brought', asked.to ? filedAt(written.value, id).place : null, '', resumed)
@@ -192,7 +195,7 @@ export async function startTask(raw: unknown, needs: ServiceNeeds): Promise<{ st
   const body = acceptTask(
     id,
     async () => {
-      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id, asked.title, asked.step, asked.prepare === true, where.folder)
+      const started = await needs.runs.startTask(root.value, place, asked.brief, undefined, id, asked.title, asked.step, asked.prepare === true, where.folder, !asked.place)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: started.why.slice(0, 400) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`vibe: ${line}`)) },

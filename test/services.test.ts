@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { SERVICES, candidatesIn, conversationsBringResult, conversationsFindResult } from 'kehikot-module-protocol'
 
 import { Runs, headless, type Pty } from '../live.ts'
+import { listing, type Listing } from '../doors.ts'
 import { MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, briefArg, learnSession, type Program, type Recorded } from '../program.ts'
@@ -49,7 +50,7 @@ const record = (dir: string) => {
 /** Needs over the real program (its records in the scratch VIBE_HOME) and no run held. */
 const needs = (more: Partial<ServiceNeeds['runs']> = {}): ServiceNeeds => ({
   program: PROGRAM,
-  runs: { find: () => null, sessionOf: (asked) => asked, running: async () => ({ known: true, active: [] }), told: () => {}, startTask: async () => ({ ok: false, why: 'not here' }), stopTask: () => ({ outcome: 'gone', why: '' }), ...more },
+  runs: { find: () => null, holding: () => false, sessionOf: (asked) => asked, running: async () => ({ known: true, active: [] }), told: () => {}, startTask: async () => ({ ok: false, why: 'not here' }), stopTask: () => ({ outcome: 'gone', why: '' }), ...more },
   vouch: async () => ({ ok: true }),
 })
 
@@ -126,6 +127,17 @@ describe('bring', () => {
     expect(isDetached(record(dir), A)).toBe(true)
   })
 
+  test('re-filed from one place to another, the old place lets it go (#817)', async () => {
+    const dir = project()
+    writeRollout(A, dir, [typed('Fix !4721')])
+    assign(dir, named(REVIEW), A)
+    const said = await bringConversation({ project: dir, session: A, to: WRITING, from: REVIEW }, needs())
+    expect(conversationsBringResult.parse(said.body)).toMatchObject({ outcome: 'brought' })
+    expect(record(dir).places[placeKey(named(REVIEW))]?.sessions).toEqual([])
+    expect(record(dir).places[placeKey(named(REVIEW))]?.own).toBeUndefined()
+    expect(homeOf(record(dir), A)).toBe(placeKey(named(WRITING)))
+  })
+
   test('one filed under another place is never moved: elsewhere, with where it is', async () => {
     const dir = project()
     writeRollout(A, dir, [typed('Fix !4721')])
@@ -179,6 +191,23 @@ describe('bring', () => {
     const held = { settled: A, ended: false, token: 'tok_abcdefghijklmnopqrstuv' } as never
     const said = await bringConversation({ project: dir, session: A, to: WRITING, from: null }, needs({ find: () => held }))
     expect(conversationsBringResult.parse(said.body)).toMatchObject({ outcome: 'brought', resumed: true })
+  })
+
+  test('a running conversation brought elsewhere takes its new place at once: its token says the new place', async () => {
+    const dir = project()
+    const w = taskWorld(true)
+    const started = w.runs.startTask(dir, named(REVIEW), 'Review !4721 and say what is left.', 5_000, undefined, 'Review it')
+    while (!w.ptys[0]) await tick(5)
+    w.ptys[0]!.says(IDLE)
+    w.held.set(dir, [{ id: A, label: 'Review !4721', firstPrompt: 'Review !4721', lastActive: Date.now() }])
+    expect(await started).toEqual({ ok: true, session: A })
+    const run = w.runs.find(A)!
+    expect(run.token).toBeTruthy()
+    expect(placeKey(w.runs.startedOf(run.token!)!.place)).toBe(placeKey(named(REVIEW)))
+    const said = await bringConversation({ project: dir, session: A, to: WRITING, from: REVIEW }, { ...needs(), runs: w.runs })
+    expect(conversationsBringResult.parse(said.body)).toMatchObject({ outcome: 'brought', resumed: true })
+    expect(placeKey(w.runs.startedOf(run.token!)!.place)).toBe(placeKey(named(WRITING)))
+    w.runs.endAll()
   })
 
   test('the whole space path, the same at every depth: Root, depth 1 and depth 4 are brought, found and taken back there', async () => {
@@ -240,13 +269,14 @@ class FakePty implements Pty {
 }
 
 /** Runs over a stand-in pty: what Vibe 3.0.4 reports at its prompt (OSC 7501), and the record it writes once spoken to. */
-function taskWorld() {
+/** `token`: Vibe takes its configuration, so the run is given a place token (and its doors, none here, and a scratch config folder). */
+function taskWorld(token = false) {
   const ptys: FakePty[] = []
   const held = new Map<string, Recorded[]>()
   const program: Program = {
     ...PROGRAM,
     find: () => ({ file: '/fake/bin/vibe', looked: ['/fake/bin'], usual: [] }),
-    supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: false, plugins: false }),
+    supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: token, plugins: false }),
     active: async () => ({ known: true, active: [] }),
     newId: () => A,
     settled: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? id : null),
@@ -256,6 +286,7 @@ function taskWorld() {
   }
   const runs = new Runs({
     program,
+    ...(token ? { doors: async () => [], configBase: project() } : {}),
     screen: headless,
     every: null,
     watchEvery: null,
@@ -266,7 +297,7 @@ function taskWorld() {
       return pty
     },
   })
-  return { runs, ptys, held }
+  return { runs, ptys, held, program }
 }
 
 const IDLE = '\u001b]7501;state=idle:app=vibe\u001b\\'
@@ -304,6 +335,24 @@ describe('start', () => {
     /* Its view on its own (`/app?session=…`) knows where it is without a host's greeting. */
     expect(await w.runs.standaloneOf(A)).toMatchObject({ projectPath: dir, session: A, place: { epic: 'thesis', parts: ['methods'], kehikko: { key: 'k1a2b3c4' } } })
     w.runs.endAll()
+  })
+
+  test('a task’s title is still its label in the list after the module restarts, over the brief Vibe calls it by', async () => {
+    const dir = project()
+    const w = taskWorld()
+    const started = w.runs.startTask(dir, named(WRITING), 'Review !4721', 5_000, undefined, 'Fix the list')
+    while (!w.ptys[0]) await tick(5)
+    w.ptys[0]!.says(IDLE)
+    w.held.set(dir, [{ id: A, label: 'Review !4721', firstPrompt: 'Review !4721', lastActive: Date.now() }])
+    expect(await started).toEqual({ ok: true, session: A })
+    await w.runs.settle(w.runs.find(A)!)
+    w.runs.endAll()
+    /* A restart: a fresh `Runs` over the same project record; Vibe still calls it by its first prompt. */
+    const again = taskWorld()
+    again.held.set(dir, [{ id: A, label: 'Review !4721', firstPrompt: 'Review !4721', lastActive: Date.now() }])
+    const said = (await listing(dir, placeKey(named(WRITING)), again.runs, again.program)) as Listing
+    expect(said.ok).toBe(true)
+    expect(said.sessions.find((one) => one.id === A)?.label).toBe('Fix the list')
   })
 
   test('a Vibe that does not say it took the brief is reported failed, in words, and runs on for the person', async () => {

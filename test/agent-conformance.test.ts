@@ -103,6 +103,11 @@ async function resumed(conversation: string): Promise<{ ok: true } | { ok: false
   const place = run.at ?? run.place ?? { epic: null, parts: [], kehikko: null }
   /* The program's own id for it, once it said one. */
   const id = run.settled ?? conversation
+  /* Vibe records a conversation when it has taken its brief (its first turn writes the session's CURRENT), and a start
+     is reported as soon as it booted: a resume asked before that record exists is refused, "no session by that id".
+     That raced under load. Waited for here, so the resume is asked of a conversation Vibe has. */
+  const program = (live as unknown as { program: Program }).program
+  for (const until = Date.now() + 15_000; !(await program.settled(projectPath, id, 0)) && Date.now() < until; ) await Bun.sleep(50)
   live.end(run.id)
   await Bun.sleep(500)
   const again = await (live as unknown as { start(path: string, id: string, asked: unknown): Promise<{ code?: number; why?: string }> }).start(projectPath, id, { what: 'session', projectPath, place, session: id, unwatched: true, cols: 80, rows: 24 })

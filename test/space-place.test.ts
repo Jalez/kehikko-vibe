@@ -97,10 +97,10 @@ describe('the rest of the kit’s rules, here', () => {
     expect(await PROGRAM.topOf(project(), randomUUID())).toBeNull()
   })
 
-  test('the settings are declared in the kit’s order: resume and the model first, the folders after the module’s own', () => {
+  test('the settings are declared in the kit’s order: resume and the model first, the folders after the module’s own, the kit’s `after` last', () => {
     const keys = SETTINGS.map((one) => one.key)
     expect(keys.slice(0, 2)).toEqual(['resumeCutOff', 'model'])
-    expect(keys.slice(-4)).toEqual(['folders', 'remindTurnEnd', 'wakeOnMessages', 'actOnMessages'])
+    expect(keys.slice(-5)).toEqual(['folders', 'remindTurnEnd', 'wakeOnMessages', 'actOnMessages', 'spaceRunMode'])
     expect(DEFAULTS.folders).toEqual([])
   })
 

@@ -2321,18 +2321,23 @@ export class Runs {
    * on its kehikko, or a subagent's brief with its notes. Null: run it as asked.
    */
   async guard(session: string, token: string | null, input: unknown, direct: boolean): Promise<GuardAnswer | null | typeof UNKNOWN> {
-    return guard(
-      { session, token, input, direct },
-      {
-        program: this.program,
-        startedOf: (one) => this.startedOf(one),
-        host: (asked) => (this.options.place ?? hostPlace)(asked),
-        kitOf: (one) => this.kitOf(one),
-        keptGuards: (one) => this.keptGuards(one),
-        toldFile: (one) => this.toldFileOf(one),
-        keepGuards: (one, guards) => this.keepGuards(one, guards),
-      },
-    ).catch(() => null)
+    try {
+      return await guard(
+        { session, token, input, direct },
+        {
+          program: this.program,
+          startedOf: (one) => this.startedOf(one),
+          host: (asked) => (this.options.place ?? hostPlace)(asked),
+          kitOf: (one) => this.kitOf(one),
+          keptGuards: (one) => this.keptGuards(one),
+          toldFile: (one) => this.toldFileOf(one),
+          keepGuards: (one, guards) => this.keepGuards(one, guards),
+        },
+      )
+    } catch (error) {
+      this.log(`vibe: a guard could not be decided, the command runs as written — ${error instanceof Error ? error.message : String(error)}`)
+      return null
+    }
   }
 
   /** Where what the conversation behind a token was last told is kept: beside its kit while it runs. */

@@ -2731,6 +2731,18 @@ describe('a session started here knows its place and its kehikko’s modules, an
     expect(readKeptGuards(join(run.plugin!, 'kehikot', 'guards.json'))?.guards).toEqual([QUEUE_GUARD])
   })
 
+  test('a guard that cannot be decided lets the command run as written and says why in the log, never silently', async () => {
+    const dir = project()
+    const h = awayHost({ now: false })
+    const w = world({ fetch, configures: true, plugins: true, doors: h.doors, place: h.place, configBase: project() })
+    const run = (await w.runs.open(ask(dir, null, KEYED), new Watcher())) as Run
+    ;(w.runs as unknown as { startedOf: () => never }).startedOf = () => {
+      throw new Error('the record could not be read')
+    }
+    expect(await w.runs.guard(B, run.token!, bashInput('bun test'), false)).toBeNull()
+    expect(w.logged.some((line) => line.includes('a guard could not be decided') && line.includes('the record could not be read'))).toBe(true)
+  })
+
   test('a session that outlived a restart of this module is told once, at its next tool call, that its tools may fail and how to hand work to the work queue the host names', async () => {
     const dir = project()
     const h = awayHost({ now: false })

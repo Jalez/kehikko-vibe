@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { SERVICES, candidatesIn, conversationsBringResult, conversationsFindResult } from 'kehikot-module-protocol'
 
 import { Runs, headless, type Pty } from '../live.ts'
+import { listing, type Listing } from '../doors.ts'
 import { MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, briefArg, learnSession, type Program, type Recorded } from '../program.ts'
@@ -296,7 +297,7 @@ function taskWorld(token = false) {
       return pty
     },
   })
-  return { runs, ptys, held }
+  return { runs, ptys, held, program }
 }
 
 const IDLE = '\u001b]7501;state=idle:app=vibe\u001b\\'
@@ -334,6 +335,24 @@ describe('start', () => {
     /* Its view on its own (`/app?session=…`) knows where it is without a host's greeting. */
     expect(await w.runs.standaloneOf(A)).toMatchObject({ projectPath: dir, session: A, place: { epic: 'thesis', parts: ['methods'], kehikko: { key: 'k1a2b3c4' } } })
     w.runs.endAll()
+  })
+
+  test('a task’s title is still its label in the list after the module restarts, over the brief Vibe calls it by', async () => {
+    const dir = project()
+    const w = taskWorld()
+    const started = w.runs.startTask(dir, named(WRITING), 'Review !4721', 5_000, undefined, 'Fix the list')
+    while (!w.ptys[0]) await tick(5)
+    w.ptys[0]!.says(IDLE)
+    w.held.set(dir, [{ id: A, label: 'Review !4721', firstPrompt: 'Review !4721', lastActive: Date.now() }])
+    expect(await started).toEqual({ ok: true, session: A })
+    await w.runs.settle(w.runs.find(A)!)
+    w.runs.endAll()
+    /* A restart: a fresh `Runs` over the same project record; Vibe still calls it by its first prompt. */
+    const again = taskWorld()
+    again.held.set(dir, [{ id: A, label: 'Review !4721', firstPrompt: 'Review !4721', lastActive: Date.now() }])
+    const said = (await listing(dir, placeKey(named(WRITING)), again.runs, again.program)) as Listing
+    expect(said.ok).toBe(true)
+    expect(said.sessions.find((one) => one.id === A)?.label).toBe('Fix the list')
   })
 
   test('a Vibe that does not say it took the brief is reported failed, in words, and runs on for the person', async () => {

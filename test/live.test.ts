@@ -4308,3 +4308,60 @@ describe('Disconnect sticks: nothing a run does puts a disconnected conversation
     expect(record(dir).sessions[C2]?.detached).toBeUndefined()
   })
 })
+
+describe('the project’s other folders (“Other folders sessions may work in”) change while a session runs', () => {
+  test('a session remembers the folders it started with', async () => {
+    const dir = project()
+    const one = project()
+    const gone = join(project(), 'gone')
+    writeSettings(dir, { ...readSettings(dir), folders: [one, gone] })
+    const w = world()
+    const run = (await w.runs.open(ask(dir, null), new Watcher())) as Run
+    expect(run.folders).toEqual([one])
+  })
+
+  test('a refused folder that was saved is left out, and said: in the terminal, the log and to the page', async () => {
+    const dir = project()
+    const one = project()
+    const secret = join(process.env.HOME!, '.claude', 'x')
+    const { ok, value } = writeSettings(dir, { ...readSettings(dir), folders: [one] }) as { ok: true; value: object }
+    expect(ok).toBe(true)
+    /* As a module before the list refused it, or a hand, left it in the file. */
+    writeFileSync(join(dir, '.kehikot', 'vibe', 'settings.json'), JSON.stringify({ ...value, folders: [one, secret] }))
+    const w = world()
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, null), viewer)) as Run
+    await settle()
+    expect(run.folders).toEqual([one])
+    expect(w.ptys[0]!.args.join(' ')).not.toContain(secret)
+    const why = `${secret} is where your keys or accounts are kept; sessions are not given it.`
+    expect(viewer.said[0]).toMatchObject({ leftOut: [why] })
+    expect(viewer.out).toContain(why)
+    expect(w.logged.some((line) => line.includes(why))).toBe(true)
+  })
+
+  test('a save that changes them tells the viewers it applies on a restart, says so again on opening, and a restart for that is taken', async () => {
+    const dir = project()
+    const one = project()
+    const w = world()
+    w.records(dir, A)
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, A), viewer)) as Run
+    await settle()
+    expect(viewer.said[0]).toMatchObject({ opened: 'resumed', session: A })
+    expect(viewer.said[0]).not.toHaveProperty('folders')
+    writeSettings(dir, { ...readSettings(dir), folders: [one] })
+    w.runs.settingsSaved(dir)
+    expect(viewer.said.at(-1)).toEqual({ session: A, folders: 'changed' })
+    const late = new Watcher()
+    await w.runs.open(ask(dir, A), late)
+    await settle()
+    expect(late.said[0]).toMatchObject({ opened: 'attached', folders: 'changed' })
+    writeSettings(dir, { ...readSettings(dir), folders: [] })
+    w.runs.settingsSaved(dir)
+    expect(viewer.said.at(-1)).toEqual({ session: A, folders: 'same' })
+    expect(w.runs.restartIn(A, 'folders')).toBe(true)
+    expect(run.restarting).toBe(true)
+    expect(w.logged.some((line) => line.includes('with the project’s other folders now'))).toBe(true)
+  })
+})

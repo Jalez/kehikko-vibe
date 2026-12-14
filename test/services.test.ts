@@ -49,7 +49,7 @@ const record = (dir: string) => {
 /** Needs over the real program (its records in the scratch VIBE_HOME) and no run held. */
 const needs = (more: Partial<ServiceNeeds['runs']> = {}): ServiceNeeds => ({
   program: PROGRAM,
-  runs: { find: () => null, sessionOf: (asked) => asked, running: async () => ({ known: true, active: [] }), told: () => {}, startTask: async () => ({ ok: false, why: 'not here' }), stopTask: () => ({ outcome: 'gone', why: '' }), ...more },
+  runs: { find: () => null, holding: () => false, sessionOf: (asked) => asked, running: async () => ({ known: true, active: [] }), told: () => {}, startTask: async () => ({ ok: false, why: 'not here' }), stopTask: () => ({ outcome: 'gone', why: '' }), ...more },
   vouch: async () => ({ ok: true }),
 })
 
@@ -192,6 +192,23 @@ describe('bring', () => {
     expect(conversationsBringResult.parse(said.body)).toMatchObject({ outcome: 'brought', resumed: true })
   })
 
+  test('a running conversation brought elsewhere takes its new place at once: its token says the new place', async () => {
+    const dir = project()
+    const w = taskWorld(true)
+    const started = w.runs.startTask(dir, named(REVIEW), 'Review !4721 and say what is left.', 5_000, undefined, 'Review it')
+    while (!w.ptys[0]) await tick(5)
+    w.ptys[0]!.says(IDLE)
+    w.held.set(dir, [{ id: A, label: 'Review !4721', firstPrompt: 'Review !4721', lastActive: Date.now() }])
+    expect(await started).toEqual({ ok: true, session: A })
+    const run = w.runs.find(A)!
+    expect(run.token).toBeTruthy()
+    expect(placeKey(w.runs.startedOf(run.token!)!.place)).toBe(placeKey(named(REVIEW)))
+    const said = await bringConversation({ project: dir, session: A, to: WRITING, from: REVIEW }, { ...needs(), runs: w.runs })
+    expect(conversationsBringResult.parse(said.body)).toMatchObject({ outcome: 'brought', resumed: true })
+    expect(placeKey(w.runs.startedOf(run.token!)!.place)).toBe(placeKey(named(WRITING)))
+    w.runs.endAll()
+  })
+
   test('the whole space path, the same at every depth: Root, depth 1 and depth 4 are brought, found and taken back there', async () => {
     const depths = [
       { epic: null, parts: [], kehikko: 'k1a2b3c4' },
@@ -251,13 +268,14 @@ class FakePty implements Pty {
 }
 
 /** Runs over a stand-in pty: what Vibe 3.0.4 reports at its prompt (OSC 7501), and the record it writes once spoken to. */
-function taskWorld() {
+/** `token`: Vibe takes its configuration, so the run is given a place token (and its doors, none here, and a scratch config folder). */
+function taskWorld(token = false) {
   const ptys: FakePty[] = []
   const held = new Map<string, Recorded[]>()
   const program: Program = {
     ...PROGRAM,
     find: () => ({ file: '/fake/bin/vibe', looked: ['/fake/bin'], usual: [] }),
-    supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: false, plugins: false }),
+    supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: token, plugins: false }),
     active: async () => ({ known: true, active: [] }),
     newId: () => A,
     settled: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? id : null),
@@ -267,6 +285,7 @@ function taskWorld() {
   }
   const runs = new Runs({
     program,
+    ...(token ? { doors: async () => [], configBase: project() } : {}),
     screen: headless,
     every: null,
     watchEvery: null,

@@ -1,14 +1,14 @@
 import { inRecordedFolders } from './runFolder.ts'
 import { waitingWords } from 'kehikot-agent-kit/serve/needs-you'
 import { PLACE_FACTS_PARAM, PROJECT_ID, doorContext, doorSpace, epicPartsOf, manifestSchema, readTellFinished, tellFinishedTool, type Manifest } from 'kehikot-module-protocol'
-import { answerMessageTool, callToken, deliveryReply, messageToolsFor, establishBuild, hostHasProject, hostVouches, refuseTicket, sameTicket, settingsDoor, type Reply, type Stream } from 'kehikot-module-protocol/serve'
+import { answerMessageTool, callToken, deliveryReply, messageToolsFor, establishBuild, hostHasProject, hostProject, NO_HOST_ANSWERED, hostVouches, refuseTicket, sameTicket, settingsDoor, type Reply, type Stream } from 'kehikot-module-protocol/serve'
 import { SETTINGS, SETTINGS_FILE, settingIssue } from './settings.ts'
 
 import { TICKET, elsewhereOf, sameProject, theRuns, type Elsewhere, type Run, type Runs } from './live.ts'
 import { ADOPT, DELIVER_PATH, ID, MANIFEST as DECLARED, VERSION } from './manifest.ts'
 import { isKehikkoKey, kehikkoOf, placeKey, readPlaceKey, spaceKeyOf, type Place } from './place.ts'
 import { PROGRAM, headOf, home, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, ownOf, projectRoot, readPlaces, readSettings, recordedIds, rekey, sessionsAt, writeSettings, type Places } from './record.ts'
+import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, listedAt, ownOf, projectRoot, readPlaces, readSettings, recordedIds, rekey, sessionsAt, writeSettings, type Places } from './record.ts'
 import { here } from './here.ts'
 import { placeSpace } from './spaces.ts'
 import { isSkillPath, serveFrom, skillAt, skillDeclarations } from './skills.ts'
@@ -83,7 +83,14 @@ export const ours = (path: string): boolean => path === '/healthz' || path === '
 export const MOST_READ = 64 * 1024
 
 /** Whether the host holds a folder as a project: the protocol's question, here so a test can stand a host in. */
-export const hostCheck = { has: (folder: string) => hostHasProject(folder) }
+export const hostCheck = {
+  has: (folder: string) => hostHasProject(folder),
+  /** The same question, with "no host answered" kept apart from "not a project" (`null`): what `/kehikot-here` says (Jalez/kehikko#629). */
+  says: async (folder: string): Promise<boolean | null> => {
+    const said = await hostProject(folder)
+    return said.project ? true : said.why === NO_HOST_ANSWERED ? null : false
+  },
+}
 
 /** What this process is built from, said in the manifest, at `/healthz`, in the page and on every answer. */
 export const BUILD = establishBuild({ version: VERSION, dir: import.meta.dirname })
@@ -117,6 +124,7 @@ const settings = settingsDoor({
     const issue = settingIssue(key, value)
     if (issue) return issue
     const written = writeSettings(root.value, { ...readSettings(root.value), [key]: value })
+    if (written.ok) theRuns().settingsSaved(root.value)
     return written.ok ? null : written.error
   },
 })
@@ -301,11 +309,13 @@ function placeSaid(entry: Places['places'][string]): string {
  */
 export function ordered(held: readonly Recorded[], here: readonly string[], key: string, places: Places): { one: Recorded; near: string[] }[] {
   const epic = readPlaceKey(key)?.epic ?? null
+  const shown = new Set(here)
+  /* The places that list each conversation come from the record's index (`listedAt`), never a scan of every place for every conversation. */
   const all = held
-    .filter((one) => !here.includes(one.id))
+    .filter((one) => !shown.has(one.id))
     .map((one) => ({
       one,
-      near: epic === null ? [] : Object.entries(places.places).filter(([other, entry]) => other !== key && entry.epic === epic && entry.sessions.includes(one.id)).map(([, entry]) => placeSaid(entry)),
+      near: epic === null ? [] : listedAt(places, one.id).flatMap((other) => (other !== key && places.places[other]!.epic === epic ? [placeSaid(places.places[other]!)] : [])),
     }))
   return [...all.filter((each) => each.near.length), ...all.filter((each) => !each.near.length)]
 }
@@ -387,7 +397,7 @@ export async function listing(
     const kept = Object.hasOwn(read.value.sessions, id) ? read.value.sessions[id] : undefined
     const keptAt = kept?.lastActive ? Date.parse(kept.lastActive) : NaN
     const said = known.get(id)
-    const label = runs.titled(id, said) || run?.label || kept?.label || ''
+    const label = runs.titled(id, said, kept) || run?.label || kept?.label || ''
     return {
       id,
       label,
@@ -768,7 +778,7 @@ export async function answer(
   /* `agent.delivery` (protocol 2.96.0): the host knocks after it keeps a message in a project, and the
      module delivers to the conversations it runs there that have messages waiting (`messageDelivery`).
      The knock grants nothing: what a session may read is the host's to say when this module asks. */
-  if (path === DELIVER_PATH) return deliveryReply(method, body, async () => (await theRuns().delivery?.tick()) ?? 0)
+  if (path === DELIVER_PATH) return deliveryReply(method, body, async (_project, knock) => (await theRuns().delivery?.tick(knock.sessions)) ?? 0) // only the sessions the knock names (protocol 2.162.0)
 
   /* `/kehikot-here`, typed by a person in a Vibe conversation (see here.ts): the skill
      posts the conversation's own id. A program's door, with no ticket, so the id is a claim, and
@@ -785,7 +795,7 @@ export async function answer(
       program: PROGRAM,
       showingIn: (project) => runs.showingIn(project),
       knownProjects: () => runs.knownProjects(),
-      hostHas: (folder) => hostCheck.has(folder),
+      hostHas: (folder) => hostCheck.says(folder),
       told: (project, assigned) => runs.told(project, assigned),
     })
     return { status: 200, body: null, raw: { bytes: `${said}\n`, type: 'text/plain; charset=utf-8' } }
@@ -872,6 +882,8 @@ export async function answer(
       if (issue) return bad(issue)
     }
     const written = writeSettings(project, { ...readSettings(project), ...Object.fromEntries(change) })
+    const root = projectRoot(project)
+    if (written.ok && root.ok) theRuns().settingsSaved(root.value)
     return written.ok ? ok({ ok: true, settings: written.value }) : bad(written.error)
   }
 
@@ -888,7 +900,7 @@ export async function answer(
   if (path === '/api/restart' && method === 'POST') {
     const id = typeof body?.session === 'string' ? body.session : ''
     if (!PROGRAM.isId(id)) return bad('that is not a session id')
-    const done = theRuns().restartIn(id, body?.why === 'doors' ? 'doors' : 'moved')
+    const done = theRuns().restartIn(id, body?.why === 'doors' ? 'doors' : body?.why === 'folders' ? 'folders' : 'moved')
     return done === true ? ok({ ok: true }) : bad(done, 409)
   }
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { answer } from '../doors.ts'
-import { RESUME_LINE, Runs, TICKET, headless, type Pty, type Viewer } from '../live.ts'
+import { RESUME_LINE, Runs, TICKET, headless, theRuns, type Pty, type Viewer } from '../live.ts'
 import { PROGRAM, type Active, type Program, type Recorded } from '../program.ts'
 import { born, markSession, readPlaces, readSettings, writeSettings, type NamedPlace } from '../record.ts'
 import { DEFAULTS } from '../settings.ts'
@@ -348,6 +348,28 @@ describe('the setting "Resume conversations cut off by a restart"', () => {
     expect(changed?.body).toMatchObject({ ok: true, settings: { resumeCutOff: false } })
     expect((await answer('GET', '/api/settings', query, null, TICKET))?.body).toMatchObject({ ok: true, settings: { resumeCutOff: false } })
     expect((await answer('POST', '/api/settings', new URLSearchParams(), { projectPath: dir, resumeCutOff: 'no' }, TICKET))?.status).toBe(400)
+  })
+})
+
+describe('the project’s other folders, saved through the page’s door while a session runs', () => {
+  test('a saved setting tells the running sessions (`settingsSaved`), and a restart asked for the folders is one for the folders', async () => {
+    const dir = project()
+    const runs = theRuns()
+    const saved: string[] = []
+    const restarts: [string, string | undefined][] = []
+    const was = { settingsSaved: runs.settingsSaved, restartIn: runs.restartIn }
+    runs.settingsSaved = (projectPath) => void saved.push(projectPath)
+    runs.restartIn = (id, why) => (restarts.push([id, why]), true)
+    try {
+      const changed = await answer('POST', '/api/settings', new URLSearchParams(), { projectPath: dir, folders: [project()] }, TICKET)
+      expect(changed?.body).toMatchObject({ ok: true })
+      expect(saved).toEqual([dir])
+      expect((await answer('POST', '/api/restart', new URLSearchParams(), { session: A, why: 'folders' }, TICKET))?.body).toEqual({ ok: true })
+      expect(restarts).toEqual([[A, 'folders']])
+    } finally {
+      runs.settingsSaved = was.settingsSaved
+      runs.restartIn = was.restartIn
+    }
   })
 })
 

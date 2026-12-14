@@ -2731,6 +2731,18 @@ describe('a session started here knows its place and its kehikko’s modules, an
     expect(readKeptGuards(join(run.plugin!, 'kehikot', 'guards.json'))?.guards).toEqual([QUEUE_GUARD])
   })
 
+  test('a guard that cannot be decided lets the command run as written and says why in the log, never silently', async () => {
+    const dir = project()
+    const h = awayHost({ now: false })
+    const w = world({ fetch, configures: true, plugins: true, doors: h.doors, place: h.place, configBase: project() })
+    const run = (await w.runs.open(ask(dir, null, KEYED), new Watcher())) as Run
+    ;(w.runs as unknown as { startedOf: () => never }).startedOf = () => {
+      throw new Error('the record could not be read')
+    }
+    expect(await w.runs.guard(B, run.token!, bashInput('bun test'), false)).toBeNull()
+    expect(w.logged.some((line) => line.includes('a guard could not be decided') && line.includes('the record could not be read'))).toBe(true)
+  })
+
   test('a session that outlived a restart of this module is told once, at its next tool call, that its tools may fail and how to hand work to the work queue the host names', async () => {
     const dir = project()
     const h = awayHost({ now: false })
@@ -4336,5 +4348,62 @@ describe('Disconnect sticks: nothing a run does puts a disconnected conversation
     assign(dir, HERE, C2)
     expect(listed(dir)).toEqual([C2])
     expect(record(dir).sessions[C2]?.detached).toBeUndefined()
+  })
+})
+
+describe('the project’s other folders (“Other folders sessions may work in”) change while a session runs', () => {
+  test('a session remembers the folders it started with', async () => {
+    const dir = project()
+    const one = project()
+    const gone = join(project(), 'gone')
+    writeSettings(dir, { ...readSettings(dir), folders: [one, gone] })
+    const w = world()
+    const run = (await w.runs.open(ask(dir, null), new Watcher())) as Run
+    expect(run.folders).toEqual([one])
+  })
+
+  test('a refused folder that was saved is left out, and said: in the terminal, the log and to the page', async () => {
+    const dir = project()
+    const one = project()
+    const secret = join(process.env.HOME!, '.claude', 'x')
+    const { ok, value } = writeSettings(dir, { ...readSettings(dir), folders: [one] }) as { ok: true; value: object }
+    expect(ok).toBe(true)
+    /* As a module before the list refused it, or a hand, left it in the file. */
+    writeFileSync(join(dir, '.kehikot', 'vibe', 'settings.json'), JSON.stringify({ ...value, folders: [one, secret] }))
+    const w = world()
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, null), viewer)) as Run
+    await settle()
+    expect(run.folders).toEqual([one])
+    expect(w.ptys[0]!.args.join(' ')).not.toContain(secret)
+    const why = `${secret} is where your keys or accounts are kept; sessions are not given it.`
+    expect(viewer.said[0]).toMatchObject({ leftOut: [why] })
+    expect(viewer.out).toContain(why)
+    expect(w.logged.some((line) => line.includes(why))).toBe(true)
+  })
+
+  test('a save that changes them tells the viewers it applies on a restart, says so again on opening, and a restart for that is taken', async () => {
+    const dir = project()
+    const one = project()
+    const w = world()
+    w.records(dir, A)
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, A), viewer)) as Run
+    await settle()
+    expect(viewer.said[0]).toMatchObject({ opened: 'resumed', session: A })
+    expect(viewer.said[0]).not.toHaveProperty('folders')
+    writeSettings(dir, { ...readSettings(dir), folders: [one] })
+    w.runs.settingsSaved(dir)
+    expect(viewer.said.at(-1)).toEqual({ session: A, folders: 'changed' })
+    const late = new Watcher()
+    await w.runs.open(ask(dir, A), late)
+    await settle()
+    expect(late.said[0]).toMatchObject({ opened: 'attached', folders: 'changed' })
+    writeSettings(dir, { ...readSettings(dir), folders: [] })
+    w.runs.settingsSaved(dir)
+    expect(viewer.said.at(-1)).toEqual({ session: A, folders: 'same' })
+    expect(w.runs.restartIn(A, 'folders')).toBe(true)
+    expect(run.restarting).toBe(true)
+    expect(w.logged.some((line) => line.includes('with the project’s other folders now'))).toBe(true)
   })
 })

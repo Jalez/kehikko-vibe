@@ -29,12 +29,12 @@ import { placeKey } from './place.ts'
 import { type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, midTurn, type CutOff } from './cutoff.ts'
 import { LABEL_CHARS, PROGRAM, TELLS, folderOfRecord, headOf, home, learnSession, learnedSession, recordFile, type Active, type ActiveStatus, type HookGroup, type Program, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, recordedFolder, assign, attach, born, currentAt, listedAt,readsOnly, startedForSpace, byToken, follow, homeOf, isDetached, placeAt, markSession, markSessions, note, projectRoot, readPlaces, readSettings, recordedIds, sighted, stayDetached, passToken, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, recordedFolder, assign, attach, born, currentAt, listedAt,readsOnly, startedForSpace, byToken, follow, homeOf, isDetached, placeAt, markSession, markSessions, note, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, passToken, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { GUARD_TIMEOUT, contextScriptIn, guardScriptIn, removeKit, sessionKit, sweepKits, writeHooks, writeNotes, writeUnguarded } from './skills.ts'
 import { WorkQueueLookup, askedProviders, keptAt, type FindProviders } from './workQueue.ts'
 import { SPACE_RUN_YOURS, sessionEnv, sessionFlags } from './settings.ts'
-import { extraFolders } from './folders.ts'
+import { extraFolders, refusedLine, sameFolders } from './folders.ts'
 import { REPLY, StatusReader, type Report } from './status.ts'
 import { configDirOf, doorEnv, freshToken, hostDoors, onStartingHost, withOwnDoor, hostPlace, type DoorsAsked, type HostPlace, type SessionDoor } from './doorConfig.ts'
 import { AGENT_ID, AGENT_TYPE, FOUND_MOST, isResearch, subagentTask, type Found, type Told } from './research.ts'
@@ -632,6 +632,13 @@ export interface Run {
   token: string | null
   /** The doors it was started with, by module id: what "Restart to load …" compares against. */
   doors: SessionDoor[]
+  /**
+   * The project's other folders it was started with (`--add-dir`, folders.ts): what "applies when
+   * the session restarts" compares against. Absent for a run started with none.
+   */
+  folders?: string[]
+  /** Why folders on the project's list were not given to it when it was started (folders.ts `refusedFolders`). */
+  leftOut?: string[]
   /** Its `--mcp-config` file, removed when the process ends. */
   config: string | null
   /** Its own folder (`sessionKit` in skills.ts: its skills and its context hook), removed when the process ends. */
@@ -2219,6 +2226,22 @@ export class Runs {
     for (const follower of this.followers) if (!follower.project || follower.project === projectPath) follower.sessions?.(projectPath, followed ? undefined : assigned)
   }
 
+  /**
+   * A conversation a host just filed under another place (`bring`, services.ts): when a run here
+   * holds its terminal, the run takes that place at once — what its hooks are told and what its guards
+   * are, from the next prompt on (`startedOf`). Nothing is restarted. False when no run here holds it.
+   */
+  holding(session: string, place: NamedPlace | null): boolean {
+    const run = this.find(session)
+    if (!run || run.ended) return false
+    if (place) {
+      run.at = place
+      if (run.token) this.issue(run.token, { projectPath: run.projectPath, projectId: run.projectId, place })
+      this.changed()
+    }
+    return true
+  }
+
   /** The projects this server has been told of (by a page, an open or a report), resolved. */
   knownProjects(): string[] {
     return [...this.projects]
@@ -2321,18 +2344,23 @@ export class Runs {
    * on its kehikko, or a subagent's brief with its notes. Null: run it as asked.
    */
   async guard(session: string, token: string | null, input: unknown, direct: boolean): Promise<GuardAnswer | null | typeof UNKNOWN> {
-    return guard(
-      { session, token, input, direct },
-      {
-        program: this.program,
-        startedOf: (one) => this.startedOf(one),
-        host: (asked) => (this.options.place ?? hostPlace)(asked),
-        kitOf: (one) => this.kitOf(one),
-        keptGuards: (one) => this.keptGuards(one),
-        toldFile: (one) => this.toldFileOf(one),
-        keepGuards: (one, guards) => this.keepGuards(one, guards),
-      },
-    ).catch(() => null)
+    try {
+      return await guard(
+        { session, token, input, direct },
+        {
+          program: this.program,
+          startedOf: (one) => this.startedOf(one),
+          host: (asked) => (this.options.place ?? hostPlace)(asked),
+          kitOf: (one) => this.kitOf(one),
+          keptGuards: (one) => this.keptGuards(one),
+          toldFile: (one) => this.toldFileOf(one),
+          keepGuards: (one, guards) => this.keepGuards(one, guards),
+        },
+      )
+    } catch (error) {
+      this.log(`vibe: a guard could not be decided, the command runs as written — ${error instanceof Error ? error.message : String(error)}`)
+      return null
+    }
   }
 
   /** Where what the conversation behind a token was last told is kept: beside its kit while it runs. */
@@ -2460,18 +2488,42 @@ export class Runs {
   }
 
   /**
+   * Whether the project's other folders (folders.ts) are not the ones `run` was started with: a
+   * change the person made applies when the session restarts. Compared as a start gives them
+   * (`extraFolders` of its project). Never for a view of a session started elsewhere: it was given
+   * no folders of this module's.
+   */
+  foldersChanged(run: Run): boolean {
+    if (run.what !== 'session' || run.ended || run.joined) return false
+    return !sameFolders(extraFolders(readSettings(run.projectPath).folders, run.projectPath), run.folders ?? [])
+  }
+
+  /**
+   * The person saved the project's settings: each running session of that project whose other
+   * folders are now not the ones it has is told so, for the line that offers a restart, and told
+   * again when they are the same once more.
+   */
+  settingsSaved(projectPath: string): void {
+    for (const run of this.runs.values()) {
+      if (run.what !== 'session' || run.projectPath !== projectPath) continue
+      const changed = this.foldersChanged(run)
+      for (const viewer of run.viewers) viewer.say({ session: run.settled ?? run.id, folders: changed ? 'changed' : 'same' })
+    }
+  }
+
+  /**
    * End a session whose project's folder was renamed under it, so that it is resumed in the new
    * folder: only on a person's press, and never while it is working. Its viewers are closed with
    * `CLOSED.moved` and open it again, which resumes the same session with the new folder as its
    * working directory. A sentence when it is not done.
    */
-  restartIn(id: string, why: 'moved' | 'doors' = 'moved'): true | string {
+  restartIn(id: string, why: 'moved' | 'doors' | 'folders' = 'moved'): true | string {
     const run = this.find(id)
     if (!run) return 'That session is not running.'
     if (why === 'moved' && run.cwd === runHome(run)) return 'That session already runs in its project’s folder.'
     if (run.state === 'working') return 'It is working. Restart it when it is idle.'
     run.restarting = true
-    this.log(`vibe: ${run.settled ?? run.id} is ended by a person to be resumed ${why === 'doors' ? 'with the doors of its kehikko now' : `in ${run.projectPath}`}`)
+    this.log(`vibe: ${run.settled ?? run.id} is ended by a person to be resumed ${why === 'doors' ? 'with the doors of its kehikko now' : why === 'folders' ? 'with the project’s other folders now' : `in ${run.projectPath}`}`)
     kill(run.pty)
     return true
   }
@@ -2704,12 +2756,15 @@ export class Runs {
        one the person opened, and never one that only reads (its disabled tools win). */
     const task = asked.task === true || startedForSpace(projectPath, settled)
     const permits = task && !prepare ? this.spaceRunFlags(settings.spaceRunMode, able) : []
+    /* The folders beside the project the person gave this project's sessions (folders.ts), and why any on its list are not given. */
+    const folders = extraFolders(settings.folders, projectPath)
+    const refused = readRefusedFolders(projectPath)
     const args = [
       ...(settled ? this.program.resume(settled, undefined, line) : this.program.fresh(id, undefined, asked.brief)),
       /* The session's own folder: its skills, hooks and notes (skills.ts). */
       ...(kit ? ['--add-dir', kit.dir] : []),
       /* The project's own choice of agent (or a space run's policy), and the folders beside the project the person gave its sessions (settings.ts): never auto-approve. */
-      ...sessionFlags(settings, extraFolders(settings.folders, projectPath), permits),
+      ...sessionFlags(settings, folders, permits),
       /* Protocol 2.126.0: held to reading, whatever agent the project chose. */
       ...(prepare && this.program.readOnly ? this.program.readOnly() : []),
     ]
@@ -2789,6 +2844,8 @@ export class Runs {
       ended: false,
       token,
       doors,
+      ...(folders.length ? { folders } : {}),
+      ...(refused.length ? { leftOut: refused } : {}),
       config: null,
       plugin: kit?.dir ?? null,
       owned: false,
@@ -2813,6 +2870,10 @@ export class Runs {
     if (unchecked) {
       this.log(`vibe: ${settled} was resumed without asking whether it is open elsewhere — ${unchecked === 'too-old' ? 'this copy cannot be asked' : 'the asking failed'}`)
       run.screen.write(uncheckedLine(this.program.name, unchecked))
+    }
+    if (refused.length) {
+      this.log(`vibe: ${settled ?? id} was started without folders on its project's list — ${refused.join(' ')}`)
+      run.screen.write(refusedLine(refused))
     }
     this.recount(projectPath)
     if (settled) this.remember(run, asked.place)
@@ -2977,8 +3038,11 @@ export class Runs {
       ...(run.joined && !run.owned ? { background: elsewhereOf(run.joined) } : {}),
       ...(run.copyOf ? { copyOf: elsewhereOf(run.copyOf) } : {}),
       ...(run.unchecked ? { unchecked: run.unchecked } : {}),
+      ...(run.leftOut ? { leftOut: run.leftOut } : {}),
       /* The project's folder was renamed while it ran: the program still has the old one. */
       ...(run.what === 'session' && movedWord(run).moved ? movedWord(run) : {}),
+      /* The person changed the project's other folders since it started: they apply when it restarts. */
+      ...(this.foldersChanged(run) ? { folders: 'changed' } : {}),
     })
     /* On screen until the page says otherwise: a view connects when it is shown, unless its
        opening said it is not (behind another view, or on a page the host keeps hidden). */

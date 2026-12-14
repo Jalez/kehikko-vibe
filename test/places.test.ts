@@ -290,6 +290,7 @@ describe('the words for a session that is open somewhere else', () => {
     expect(copy?.means).toContain('Opened here while another Vibe process has it (a Vibe process in a terminal or an editor, process 82070')
     expect(standingWords({ unchecked: 'too-old' }, 'Vibe', NOW)?.means).toBe('Resumed without checking whether it is already open somewhere else: this Vibe cannot be asked. Update it to have that checked.')
     expect(standingWords({ unchecked: 'failed' }, 'Vibe', NOW)?.means).toContain('could not be asked')
+    expect(standingWords({ leftOut: ['/x is refused.'] }, 'Vibe', NOW)).toEqual({ word: 'folders left out', means: 'Not given to this session: /x is refused.' })
   })
 })
 

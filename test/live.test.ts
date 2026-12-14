@@ -3845,6 +3845,48 @@ describe('Compact and Clear: only at the prompt, only on a press', () => {
     expect(told.at(-1)).toEqual({ key: placeKey(HERE), session: A })
   })
 
+  test('a hook run inside a sub-agent names its thread: the run stays on the conversation that spawned it, and the thread is never filed', async () => {
+    const dir = project()
+    const w = world(TOLD)
+    w.records(dir, A, 'the parent')
+    const run = await w.runs.open(ask(dir, A), new Watcher())
+    if (!isRun(run)) throw new Error('not opened')
+    await settle()
+    expect(run.settled).toBe(A)
+    /* A sub-agent's thread has a record of its own, and settles as the conversation that spawned it. */
+    const child = '66666666-6666-4666-8666-666666666666'
+    w.records(dir, child, 'the sub-agent')
+    w.program.settled = async (_projectPath, id) => (id === child || id === A ? A : null)
+    expect(w.runs.heard(run.id, secretOf(w.ptys[0]!), 'Tool', child)).toBe(true)
+    for (let tries = 0; tries < 8; tries += 1) await settle()
+    expect(run.settled).toBe(A)
+    expect(listed(dir)).toEqual([A])
+    const read = readPlaces(dir)
+    expect(read.ok && read.value.places[placeKey(HERE)]?.current).toBe(A)
+    expect(read.ok && Object.hasOwn(read.value.sessions, child)).toBe(false)
+  })
+
+  test('a hook run inside a sub-agent asks for its context under its thread: the thread is not filed where its conversation was started', async () => {
+    const dir = project()
+    const base = mkdtempSync(join(tmpdir(), 'kehikko-vibe-plugin-'))
+    made.push(base)
+    const w = world({ configures: true, doors: async () => [], configBase: base })
+    w.records(dir, A, 'the parent')
+    const run = await w.runs.open(ask(dir, A), new Watcher())
+    if (!isRun(run) || !run.token) throw new Error('not opened with a token')
+    await settle()
+    expect(run.settled).toBe(A)
+    /* A sub-agent's thread has a record of its own, and settles as the conversation that spawned it. */
+    const child = '66666666-6666-4666-8666-666666666666'
+    w.records(dir, child, 'the sub-agent')
+    w.program.settled = async (_projectPath, id) => (id === child || id === A ? A : null)
+    await w.runs.context('PostToolUse', child, run.token)
+    for (let tries = 0; tries < 8; tries += 1) await settle()
+    expect(listed(dir)).toEqual([A])
+    const read = readPlaces(dir)
+    expect(read.ok && Object.hasOwn(read.value.sessions, child)).toBe(false)
+  })
+
   test('after /clear and the run’s end, its token still names the conversation it was on, as its Inbox items did', async () => {
     const dir = project()
     const base = project()
@@ -4306,5 +4348,62 @@ describe('Disconnect sticks: nothing a run does puts a disconnected conversation
     assign(dir, HERE, C2)
     expect(listed(dir)).toEqual([C2])
     expect(record(dir).sessions[C2]?.detached).toBeUndefined()
+  })
+})
+
+describe('the project’s other folders (“Other folders sessions may work in”) change while a session runs', () => {
+  test('a session remembers the folders it started with', async () => {
+    const dir = project()
+    const one = project()
+    const gone = join(project(), 'gone')
+    writeSettings(dir, { ...readSettings(dir), folders: [one, gone] })
+    const w = world()
+    const run = (await w.runs.open(ask(dir, null), new Watcher())) as Run
+    expect(run.folders).toEqual([one])
+  })
+
+  test('a refused folder that was saved is left out, and said: in the terminal, the log and to the page', async () => {
+    const dir = project()
+    const one = project()
+    const secret = join(process.env.HOME!, '.claude', 'x')
+    const { ok, value } = writeSettings(dir, { ...readSettings(dir), folders: [one] }) as { ok: true; value: object }
+    expect(ok).toBe(true)
+    /* As a module before the list refused it, or a hand, left it in the file. */
+    writeFileSync(join(dir, '.kehikot', 'vibe', 'settings.json'), JSON.stringify({ ...value, folders: [one, secret] }))
+    const w = world()
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, null), viewer)) as Run
+    await settle()
+    expect(run.folders).toEqual([one])
+    expect(w.ptys[0]!.args.join(' ')).not.toContain(secret)
+    const why = `${secret} is where your keys or accounts are kept; sessions are not given it.`
+    expect(viewer.said[0]).toMatchObject({ leftOut: [why] })
+    expect(viewer.out).toContain(why)
+    expect(w.logged.some((line) => line.includes(why))).toBe(true)
+  })
+
+  test('a save that changes them tells the viewers it applies on a restart, says so again on opening, and a restart for that is taken', async () => {
+    const dir = project()
+    const one = project()
+    const w = world()
+    w.records(dir, A)
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, A), viewer)) as Run
+    await settle()
+    expect(viewer.said[0]).toMatchObject({ opened: 'resumed', session: A })
+    expect(viewer.said[0]).not.toHaveProperty('folders')
+    writeSettings(dir, { ...readSettings(dir), folders: [one] })
+    w.runs.settingsSaved(dir)
+    expect(viewer.said.at(-1)).toEqual({ session: A, folders: 'changed' })
+    const late = new Watcher()
+    await w.runs.open(ask(dir, A), late)
+    await settle()
+    expect(late.said[0]).toMatchObject({ opened: 'attached', folders: 'changed' })
+    writeSettings(dir, { ...readSettings(dir), folders: [] })
+    w.runs.settingsSaved(dir)
+    expect(viewer.said.at(-1)).toEqual({ session: A, folders: 'same' })
+    expect(w.runs.restartIn(A, 'folders')).toBe(true)
+    expect(run.restarting).toBe(true)
+    expect(w.logged.some((line) => line.includes('with the project’s other folders now'))).toBe(true)
   })
 })

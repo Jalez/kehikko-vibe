@@ -5,6 +5,7 @@ import { KEHIKOT_DIR, kehikotDir, messageChoicesSchema, moduleDir, moduleFile, t
 
 import type { CutOff } from './cutoff.ts'
 import { DEFAULTS, settingsOf, type Settings } from './settings.ts'
+import { refusedFolders } from './folders.ts'
 export type { Settings } from './settings.ts'
 import { ID } from './manifest.ts'
 import type { SpaceStep } from './spaces.ts'
@@ -249,6 +250,11 @@ export interface SessionEntry {
    */
   task?: true
   /**
+   * The title the host started it with (`agent.tasks`'s `start { title }`): its label while its program
+   * calls it by its first prompt, the brief, after a restart too (`titled` in live.ts). Written once, when it is born.
+   */
+  title?: string
+  /**
    * The folder it was started in (protocol 2.117.0, `agent.tasks`'s `start { folder }`): the space's worktree, by its
    * real path. Every lookup and every resume of it is in this folder (the kit's `serve/folder`); absent, the project's.
    * Written once, when it is born.
@@ -401,6 +407,7 @@ export function follow(projectPath: string | null | undefined, from: string, to:
     if (was?.prepare) now.prepare = true
     /* And one started for a space is still that space's run. */
     if (was?.task) now.task = true
+    if (was?.title && !now.title) now.title = was.title
     /* It goes on in the folder it ran in. */
     if (was?.folder && !now.folder) now.folder = was.folder
     /* Its question too: asked by the conversation, not by the step behind it. */
@@ -544,7 +551,7 @@ export function born(
   place: NamedPlace,
   id: string,
   token: string | null,
-  about: { label?: string; lastActive?: number; step?: { module: string; epic: string; id: string }; prepare?: boolean; task?: boolean; folder?: string | null } = {},
+  about: { label?: string; lastActive?: number; step?: { module: string; epic: string; id: string }; prepare?: boolean; task?: boolean; title?: string; folder?: string | null } = {},
   now = Date.now(),
 ): Result<Places> {
   return change(projectPath, (places) => {
@@ -554,6 +561,7 @@ export function born(
     if (about.step) entry.step = { module: about.step.module, epic: about.step.epic, id: about.step.id }
     if (about.prepare) entry.prepare = true
     if (about.task) entry.task = true
+    if (about.title) entry.title = about.title
     const folder = folderOf({ folder: about.folder }).folder
     if (folder) entry.folder = folder
     /* A disconnected one opened again at a place is not started there: it stays disconnected. */
@@ -706,6 +714,7 @@ function describe(places: Places, id: string, about: { label?: string; lastActiv
     ...(was?.step ? { step: was.step } : {}),
     ...(was?.prepare ? { prepare: true as const } : {}),
     ...(was?.task ? { task: true as const } : {}),
+    ...(was?.title ? { title: was.title } : {}),
     ...(was?.folder ? { folder: was.folder } : {}),
   }
 }
@@ -758,6 +767,18 @@ export function readSettings(projectPath: string | null | undefined): Settings {
     return settingsOf(JSON.parse(readFileSync(file.value, 'utf8')))
   } catch {
     return { ...DEFAULTS, folders: [] }
+  }
+}
+
+/** Why each folder on the project's list that is refused is refused (folders.ts): what a session started now is told it was not given. */
+export function readRefusedFolders(projectPath: string | null | undefined): string[] {
+  const file = fileFor(projectPath, false, SETTINGS)
+  if (!file.ok || !existsSync(file.value)) return []
+  try {
+    const said = JSON.parse(readFileSync(file.value, 'utf8')) as { folders?: unknown } | null
+    return refusedFolders(said?.folders)
+  } catch {
+    return []
   }
 }
 
@@ -915,6 +936,7 @@ function tidy(raw: unknown): Places {
         step?: unknown
         prepare?: unknown
         task?: unknown
+        title?: unknown
         folder?: unknown
       }
       const via = entry.seen?.via
@@ -943,6 +965,7 @@ function tidy(raw: unknown): Places {
         ...(stepOf(entry.step) ? { step: stepOf(entry.step)! } : {}),
         ...(entry.prepare === true ? { prepare: true as const } : {}),
         ...(entry.task === true ? { task: true as const } : {}),
+        ...(typeof entry.title === 'string' && entry.title ? { title: entry.title.slice(0, 200) } : {}),
         ...folderOf(entry),
       }
     }

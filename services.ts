@@ -58,7 +58,7 @@ export const STOP_PATH = '/api/tasks/stop'
 /** What the services need, so a test can stand each in. */
 export interface ServiceNeeds {
   program: Program
-  runs: Pick<Runs, 'find' | 'running' | 'told' | 'startTask' | 'sessionOf' | 'stopTask'>
+  runs: Pick<Runs, 'find' | 'holding' | 'running' | 'told' | 'startTask' | 'sessionOf' | 'stopTask'>
   vouch: (headers: Headers) => Promise<{ ok: true } | { ok: false; why: string }>
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
   report?: { env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (line: string) => void }
@@ -165,6 +165,8 @@ export async function bringConversation(raw: unknown, needs: ServiceNeeds): Prom
   if (!written.ok) return answer('declined', now.place, written.error)
   /* Its token, so the doors of a session this module gives them to know its place now (as here.ts). */
   if (asked.to) tokenFor(project, id, freshToken)
+  /* A running conversation follows at once: its hooks and guards take the new place from its next prompt. */
+  if (asked.to) needs.runs.holding(id, placeOfConversation(asked.to))
   needs.runs.told(project, asked.to ? { key: toKey!, session: id } : undefined)
   const resumed = Boolean(held && !held.ended && held.token)
   return answer('brought', asked.to ? filedAt(written.value, id).place : null, '', resumed)

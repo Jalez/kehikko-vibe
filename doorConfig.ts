@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { NOTES_MESSAGES_MOST, agentMessageSchema, agentChangesSchema, hostChangesSchema, type HostChanges, type AgentMessage, LIMITS, everywhereSkillSchema, type EverywhereSkill, kehikkoSkillsSchema, type KehikkoSkill, placedGuardsSchema, type PlacedGuard, oneLine, type AbsentModule, type SessionModule, noticeBoardSchema, type NoticeBoard } from 'kehikot-module-protocol'
-import { LAUNCH_SECRET_ENV, askedHosts, launchHeaders, launchSecret, loopbackOrigin, doorUrl, stableDoors, startingHost } from 'kehikot-module-protocol/serve'
+import { LAUNCH_SECRET_ENV, askedHosts, launchHeaders, launchKeyOf, loopbackOrigin, doorUrl, stableDoors, startingHost } from 'kehikot-module-protocol/serve'
 
 import { ID } from './manifest.ts'
 import { PLACE_TOKEN } from './record.ts'
@@ -148,6 +148,13 @@ export interface HostPlace {
 }
 
 /**
+ * The launch key this module's sessions carry (docs/launch-secret.md in the host): the one Kehikot started it with, else the one the host it answers to keeps for its port (protocol 2.178.0, `launchKeyOf`). Null from a host that keeps none: then nothing changes.
+ */
+export function launchKey(env: Record<string, string | undefined> = process.env): string | null {
+  return launchKeyOf(askedHosts(env)[0], env)
+}
+
+/**
  * Ask the host for a session's doors and the modules on its kehikko (`POST /host/place`). Null
  * when no host answers or it refuses. Asked again with the same token, it is the kehikko as it is
  * now: what `context.ts` tells a running session changed.
@@ -161,7 +168,7 @@ export async function hostPlace(asked: DoorsAsked, options: { env?: Record<strin
       const response = await (options.fetch ?? fetch)(`${origin}/host/place`, {
         method: 'POST',
         /* A program's write to the host: it carries the launch key (protocol 2.148.0), none from an older host. */
-        headers: { 'content-type': 'application/json', ...launchHeaders(launchSecret(options.env ?? process.env)) },
+        headers: { 'content-type': 'application/json', ...launchHeaders(launchKey(options.env ?? process.env)) },
         body: JSON.stringify({ module: ID, token: asked.token, project: asked.projectPath, projectId: asked.projectId, kehikko: asked.kehikko, messages: asked.messages !== false, ...(asked.notices ? { notices: true } : {}) }),
         signal: control.signal,
       })
@@ -287,7 +294,7 @@ export const MCP_ENV = 'VIBE_MCP_SERVERS'
  * documentation) — and the session runs with this module's environment (`personEnv` keeps the
  * variable). Without a secret (an older host) the doors are as they were.
  */
-export function doorEnv(doors: readonly SessionDoor[], env: NodeJS.ProcessEnv = {}, secret: string | null = launchSecret()): Record<string, string> {
+export function doorEnv(doors: readonly SessionDoor[], env: NodeJS.ProcessEnv = {}, secret: string | null = launchKey()): Record<string, string> {
   const seen = new Set<string>()
   const servers: Record<string, unknown>[] = []
   const key = secret ? { api_key_env: LAUNCH_SECRET_ENV, api_key_header: 'Authorization', api_key_format: 'Bearer {token}' } : {}

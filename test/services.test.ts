@@ -6,11 +6,12 @@ import { join } from 'node:path'
 import { SERVICES, candidatesIn, conversationsBringResult, conversationsFindResult } from 'kehikot-module-protocol'
 
 import { Runs, headless, type Pty } from '../live.ts'
-import { listing, type Listing } from '../doors.ts'
+import { answer, listing, type Listing } from '../doors.ts'
+import { decide } from '../src/view/places.ts'
 import { MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, briefArg, learnSession, type Program, type Recorded } from '../program.ts'
-import { assign, homeOf, isDetached, readPlaces } from '../record.ts'
+import { assign, attach, homeOf, isDetached, readPlaces } from '../record.ts'
 import { BRING_PATH, FIND_PATH, START_PATH, bringConversation, findConversations, serviceDoor, type ServiceNeeds } from '../services.ts'
 import { soloSession } from '../src/app.tsx'
 import { writeRollout } from './transcripts.ts'
@@ -425,5 +426,106 @@ describe('only the host', () => {
   test('anything else is handed on unread', async () => {
     const door = serviceDoor(needs())
     expect(await door(ask('/api/place'), { url: new URL('http://127.0.0.1/api/place'), asker: 'program', ticket: null, secret: true, session: true })).toBeUndefined()
+  })
+})
+
+/* Jalez/kehikko-codex#121: a running conversation moved with `set_my_place` (the host's `bring`) was still listed,
+   and opened by itself, in the space it left, because a live run was listed at the place it was launched at. It is
+   on the place it was filed under, in the per-place list the page's chooser opens from and in the `sessions` door,
+   while its process keeps running. */
+describe('a running conversation moved to another space', () => {
+  const HELD = Symbol.for('kehikot.vibe.runs')
+  const shared = globalThis as Record<symbol, unknown>
+  type World = ReturnType<typeof taskWorld>
+
+  /** What the `sessions` door lists at one place, asked with this world's runs. */
+  async function door(w: World, dir: string, place: typeof WRITING): Promise<string[]> {
+    const was = shared[HELD]
+    shared[HELD] = w.runs
+    try {
+      const reply = await answer('POST', '/mcp', new URLSearchParams(), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'sessions', arguments: { projectPath: dir, place } } }, null)
+      const text = (reply?.body as { result?: { content?: { text: string }[] } }).result?.content?.[0]?.text ?? ''
+      const json = text.slice(text.indexOf('['))
+      return json.startsWith('[') ? (JSON.parse(json) as { id: string }[]).map((one) => one.id) : []
+    } finally {
+      shared[HELD] = was
+    }
+  }
+
+  /** The place as its page reads it: who is listed, which run it calls its own, and what opens by itself. */
+  async function at(w: World, dir: string, place: typeof WRITING) {
+    const said = (await listing(dir, placeKey(named(place)), w.runs, w.program)) as Listing
+    const opens = decide(said)
+    return {
+      listed: said.sessions.map((one) => one.id),
+      here: said.running.filter((one) => one.here).map((one) => one.id),
+      opens: opens.do === 'open' ? opens.session : opens.do,
+    }
+  }
+
+  async function started() {
+    const dir = project()
+    const w = taskWorld(true)
+    const starting = w.runs.startTask(dir, named(REVIEW), 'Review !4721 and say what is left.', 5_000, undefined, 'Review it')
+    while (!w.ptys[0]) await tick(5)
+    w.ptys[0]!.says(IDLE)
+    w.held.set(dir, [{ id: A, label: 'Review !4721', firstPrompt: 'Review !4721', lastActive: Date.parse('2026-11-02T10:00:00Z') }])
+    expect(await starting).toEqual({ ok: true, session: A })
+    const run = w.runs.find(A)!
+    expect((await at(w, dir, REVIEW)).opens).toBe(A)
+    return { dir, w, run }
+  }
+
+  const move = async (w: World, dir: string, from: typeof WRITING, to: typeof WRITING) =>
+    conversationsBringResult.parse((await bringConversation({ project: dir, session: A, to, from }, { ...needs(), program: w.program, runs: w.runs })).body)
+
+  test('the space it left, now empty, no longer lists or opens it; the one it went to does, and nothing restarted', async () => {
+    const { dir, w, run } = await started()
+    expect(await move(w, dir, REVIEW, WRITING)).toMatchObject({ outcome: 'brought', resumed: true })
+
+    expect(await at(w, dir, REVIEW)).toEqual({ listed: [], here: [], opens: null })
+    expect(await at(w, dir, WRITING)).toEqual({ listed: [A], here: [A], opens: A })
+    expect(await door(w, dir, REVIEW)).toEqual([])
+    expect(await door(w, dir, WRITING)).toEqual([A])
+
+    /* The same run, still going, with the one terminal it had. */
+    expect(w.runs.find(A)).toBe(run)
+    expect(run.ended).toBe(false)
+    expect(w.ptys).toHaveLength(1)
+    w.runs.endAll()
+  })
+
+  test('there and back, and there again: it is listed only where it is each time', async () => {
+    const { dir, w, run } = await started()
+    await move(w, dir, REVIEW, WRITING)
+    expect(await move(w, dir, WRITING, REVIEW)).toMatchObject({ outcome: 'brought', resumed: true })
+    expect(await at(w, dir, REVIEW)).toEqual({ listed: [A], here: [A], opens: A })
+    expect(await at(w, dir, WRITING)).toEqual({ listed: [], here: [], opens: null })
+    expect(await door(w, dir, REVIEW)).toEqual([A])
+    expect(await door(w, dir, WRITING)).toEqual([])
+
+    await move(w, dir, REVIEW, WRITING)
+    expect(await at(w, dir, REVIEW)).toEqual({ listed: [], here: [], opens: null })
+    expect(await at(w, dir, WRITING)).toEqual({ listed: [A], here: [A], opens: A })
+    expect(await door(w, dir, REVIEW)).toEqual([])
+    expect(await door(w, dir, WRITING)).toEqual([A])
+    expect(w.runs.find(A)).toBe(run)
+    expect(run.ended).toBe(false)
+    expect(w.ptys).toHaveLength(1)
+    w.runs.endAll()
+  })
+
+  test('another conversation of the space it left stays there, and is what opens there now', async () => {
+    const { dir, w } = await started()
+    writeRollout(C, dir, [typed('the other conversation of the review')])
+    w.held.set(dir, [...(w.held.get(dir) ?? []), { id: C, label: 'the other conversation of the review', firstPrompt: 'the other conversation of the review', lastActive: Date.parse('2026-11-01T10:00:00Z') }])
+    attach(dir, named(REVIEW), C)
+
+    await move(w, dir, REVIEW, WRITING)
+    expect(await at(w, dir, REVIEW)).toEqual({ listed: [C], here: [], opens: C })
+    expect(await at(w, dir, WRITING)).toEqual({ listed: [A], here: [A], opens: A })
+    expect(await door(w, dir, REVIEW)).toEqual([C])
+    expect(await door(w, dir, WRITING)).toEqual([A])
+    w.runs.endAll()
   })
 })

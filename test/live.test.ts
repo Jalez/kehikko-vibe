@@ -2723,6 +2723,43 @@ describe('a session started here knows its place and its kehikko’s modules, an
   const QUEUE_CLI = "'/Users/x/Application Support/queue/bin/kehikot-queue'"
   const QUEUE_GUARD: PlacedGuard = { module: 'kehikot.queue', name: 'Queue', guard: { id: 'heavy', tool: 'shell', match: { commands: ['bun test'] }, action: 'rewrite', rewrite: `${QUEUE_CLI} run --guard -- sh -c {command}`, why: 'Heavy runs wait their turn.' } }
   const bashInput = (command: string) => ({ session_id: B, parent_session_id: null, hook_event_name: 'pre_tool', tool_name: 'file_system.bash', tool_input: { command } })
+
+  /* Protocol 2.192.0, `sessions.tools` (toolCalls.ts). */
+  test('each tool call is told to the host from the hooks it has: before a guarded one, after any, and over when refused or when the turn ends', async () => {
+    const dir = project()
+    const h = host([NOTES])
+    const DEV: PlacedGuard = { module: 'kehikot.dev', name: 'Dev servers', guard: { id: 'no-vite', tool: 'shell', match: { commands: ['vite'] }, action: 'deny', why: 'Ask Dev servers for a lease.' } }
+    const place = async (one: DoorsAsked) => {
+      const answer = await h.place(one)
+      return answer ? { ...answer, guards: [DEV] } : null
+    }
+    const { w, run, token } = await started({ ...h, place }, dir)
+    run.secret = 'cafe'
+    const noted: string[] = []
+    ;(w.runs as unknown as { options: RunsOptions }).options.tools = { note: (one, phase) => void noted.push(`${phase}${one === token ? '' : ' of another'}`), ended: () => {}, stop: () => void noted.push('stopped') }
+    const next = () => noted.splice(0)
+    await w.runs.guard(B, token, bashInput('git status'), false)
+    expect(next()).toEqual(['pre'])
+    await w.runs.context('PostToolUse', B, token)
+    expect(next()).toEqual(['post'])
+    /* Refused: it never ran. */
+    expect(await w.runs.guard(B, token, bashInput('vite'), false)).not.toBeNull()
+    expect(next()).toEqual(['post'])
+    /* A turn that ends with a call nobody said the end of closes it; one with none open says nothing. */
+    await w.runs.guard(B, token, bashInput('git status'), false)
+    w.runs.heard(run.id, run.secret, 'Stop')
+    w.runs.heard(run.id, run.secret, 'Stop')
+    expect(next()).toEqual(['pre', 'post'])
+    /* A token this module never gave out is nobody's call, and a record that cannot be read is not the hook's trouble. */
+    await w.runs.guard(B, 'not-a-token', bashInput('git status'), false)
+    ;(w.runs as unknown as { startedOf: () => never }).startedOf = () => {
+      throw new Error('the record could not be read')
+    }
+    await w.runs.guard(B, token, bashInput('git status'), false)
+    expect(next()).toEqual([])
+    w.runs.endAll()
+    expect(next()).toEqual(['stopped'])
+  })
   /** A host whose place answers with `guards`, or throws while `down`. */
   const awayHost = (down: { now: boolean }) => {
     const h = host([NOTES])

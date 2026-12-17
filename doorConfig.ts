@@ -81,7 +81,11 @@ export interface DoorsAsked {
   token: string
   /** The kehikko's key, or null. */
   kehikko: string | null
-  /** False: do not hand the session's unread messages (nobody will read what this ask is for). Absent: hand them (protocol 2.41.0). */
+  /**
+   * Whether the session's unread messages are asked for, and so counted delivered (protocol 2.41.0).
+   * Only the ask that hands them to the session says true (context.ts). Absent: false — an ask for its doors, its
+   * guards or its skills throws the rest of the answer away, and messages counted delivered there were never seen.
+   */
   messages?: boolean
   /**
    * Whether the project's notice board is asked for (protocol 2.114.0). True only for an ask whose
@@ -169,7 +173,7 @@ export async function hostPlace(asked: DoorsAsked, options: { env?: Record<strin
         method: 'POST',
         /* A program's write to the host: it carries the launch key (protocol 2.148.0), none from an older host. */
         headers: { 'content-type': 'application/json', ...launchHeaders(launchKey(options.env ?? process.env)) },
-        body: JSON.stringify({ module: ID, token: asked.token, project: asked.projectPath, projectId: asked.projectId, kehikko: asked.kehikko, messages: asked.messages !== false, ...(asked.notices ? { notices: true } : {}) }),
+        body: JSON.stringify({ module: ID, token: asked.token, project: asked.projectPath, projectId: asked.projectId, kehikko: asked.kehikko, messages: asked.messages === true, ...(asked.notices ? { notices: true } : {}) }),
         signal: control.signal,
       })
       if (!response.ok) continue

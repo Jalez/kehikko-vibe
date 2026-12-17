@@ -300,8 +300,7 @@ records and process of a session the person was already running here.
   seconds. The Inbox state is unchanged: an `idle` before any turn is still no state, never a
   "finished".
 - **The stand-in does as Vibe does**: it reports only on a terminal, from its first draw, each change
-  once, whether or not the query was answered; `/help` is a command that reports nothing. The tests
-  run it on a pty (`test/tell.test.ts`).
+  once, whether or not the query was answered; `/help` is a command that reports nothing.
 
 Still unmeasured: `VIBE_MCP_SERVERS` parsing beyond what a running session shows, and when a new
 session's `CURRENT` first appears.
@@ -315,5 +314,6 @@ bun run check:door
 bun run build
 ```
 
-The tests give themselves a machine of their own (`test/setup.ts`): a scratch home, `VIBE_HOME`,
-registry and PATH, and `test/stand-in/vibe` for the CLI.
+`bun test` runs the shared agent conformance against the real door, and the checks of the checkout; there
+are no unit or integration tests. The run gives itself a machine of its own (`test/setup.ts`): a scratch
+home, `VIBE_HOME`, registry and PATH, and `test/stand-in/vibe` for the CLI.

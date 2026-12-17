@@ -5,6 +5,14 @@ space, kehikko). The sibling of the Codex and Claude modules: the same record, p
 doors, with `program.ts` answering for Vibe. README.md says what it does and why, and what Vibe can
 and cannot do here.
 
+## Behaviour is tested end to end
+
+- What the module does is tested by end-to-end scenarios against the real module, and by the shared
+  conformance in `test/agent-conformance.test.ts`. There are no unit or integration tests: new behaviour
+  comes with its scenario.
+- `test/` holds only the conformance and its stand-in (`test/stand-in/vibe`), the shared preload
+  (`test/setup.ts`), and checks of the checkout: rows, the agent kit's pin.
+
 ## The rules
 
 - **Nothing in `~/.vibe` (or `$VIBE_HOME`) is written**, and nothing in the project's `.vibe/`. Everything a
@@ -37,13 +45,13 @@ and cannot do here.
 - **Tests never reach the real machine**: `test/setup.ts` points HOME, `VIBE_HOME`, the registry and
   PATH at scratch. `test/stand-in/vibe` (a Bun script) imitates the CLI as read in Vibe 3.0.4's source:
   its flags, its records and leases, its hooks file and its status reports. It never calls a model.
-- **Never a browser on this Mac**; DOM tests use happy-dom.
+- **Never a browser on this Mac.**
 
 ## Working on it
 
 ```
 bun run typecheck
-bun test            # the whole suite: through the Queue on a shared machine
+bun test            # the conformance and the checks: through the Queue on a shared machine
 bun run check:door
 bun run build
 ```

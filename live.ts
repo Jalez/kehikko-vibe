@@ -20,7 +20,7 @@ import { checkFolder } from './runFolder.ts'
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
 import { restartOf, resumeLine } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
-import { workFactsOf, askHost, messageDelivery, mintTicket, pasted, sameTicket, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, startingHost } from 'kehikot-module-protocol/serve'
+import { workFactsOf, askHost, messageDelivery, mintTicket, pasted, sameTicket, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, startingHost, type ToolReporter } from 'kehikot-module-protocol/serve'
 import type { DeliveryState, DoorPlace, MessageReadResult, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
 import { DECISION_EVENT, wakeMessages, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, TURN_REMINDER, toldReply, turnEnd, turnQuestion, turnReminder, type TurnEnd, type TurnKind, type TurnReminder } from 'kehikot-module-protocol'
 
@@ -43,6 +43,7 @@ import { AGENT_ID, AGENT_TYPE, FOUND_MOST, isResearch, subagentTask, type Found,
 import { CLEAR, type GuardNeeds, GUARD_MATCH, UNKNOWN, context, guard, startText, readTold, unguardedHook, type GuardAnswer, type HookAnswer, type Said, type Started } from './context.ts'
 import type { PlacedGuard } from 'kehikot-module-protocol'
 import { ID } from './manifest.ts'
+import { ToolCalls } from './toolCalls.ts'
 import { stepRecorder } from './stepRecord.ts'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
@@ -1057,6 +1058,8 @@ export interface RunsOptions {
   configBase?: string
   /** The host that started this module (`startingHost`, protocol 2.95.0): every door a session is given is on its stable address. From the start environment by default; a test names one. Null: nobody started it. */
   host?: string | null
+  /** Tells the host of tool calls (`toolReporter`); a test stands one in. */
+  tools?: ToolReporter
   /** Asks the host who provides the work queue (`askedProviders`, protocol 2.81.0); a test stands one in. Absent: none is provided. */
   services?: FindProviders
   /** Adds a step's conversation's turns to the step's record (stepRecord.ts, protocol 2.124.0). Absent: nothing is recorded. */
@@ -1144,6 +1147,21 @@ export class Runs {
   /** The host that started this module (protocol 2.95.0), or null when nobody did. */
   host(): string | null {
     return this.options.host !== undefined ? this.options.host : startingHost()
+  }
+
+  private toolCalls: ToolCalls | null = null
+  /** When each session last called a tool, told to the host (toolCalls.ts). Made at first use: `host()` reads the options. */
+  private get calls(): ToolCalls {
+    return (this.toolCalls ??= new ToolCalls(this.options.tools ?? (this.host() === null ? null : toolReporter({ module: ID }))))
+  }
+
+  /** One tool call of the session a hook's token names. Whatever goes wrong here is never the hook's trouble: its answer stands. */
+  private called(token: string | null, phase: 'pre' | 'post'): void {
+    try {
+      if (token && PLACE_TOKEN.test(token) && this.startedOf(token)) this.calls.note(token, phase)
+    } catch (error) {
+      this.log(`vibe: a tool call could not be told to Kehikot — ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   constructor(private readonly options: RunsOptions) {
@@ -1890,6 +1908,7 @@ export class Runs {
    * `/resume` typed in it) follows it first.
    */
   async context(event: string, session: string, token: string | null): Promise<HookAnswer | null> {
+    if (event === 'PostToolUse') this.called(token, 'post')
     const run = token && PLACE_TOKEN.test(token) ? [...this.runs.values()].find((one) => one.what === 'session' && !one.ended && one.token === token) : undefined
     if (run && this.program.isId(session)) {
       if (!run.settled) {
@@ -1940,7 +1959,10 @@ export class Runs {
    * Null: run it as written — and so on any error.
    */
   async guard(session: string, token: string | null, input: unknown, direct: boolean, posting?: PostingAsked): Promise<GuardAnswer | typeof CLEAR | null | typeof UNKNOWN> {
-    return this.guards.guard(session, token, input, direct, posting)
+    const said = await this.guards.guard(session, token, input, direct, posting)
+    /* Asked before a guarded tool runs. A refused one is over already; `UNKNOWN` is asked again. */
+    if (said !== UNKNOWN) this.called(token, said && 'decision' in said && said.decision === 'deny' ? 'post' : 'pre')
+    return said
   }
 
   /** Where what the conversation behind a token was last told is kept: beside its kit while it runs. */
@@ -2664,6 +2686,7 @@ export class Runs {
   heard(session: string, secret: string | null, event: string, thread: string | null = null, agent: { id: string; type: string | null } | null = null): boolean {
     const run = this.runs.get(session)
     if (!run || run.what !== 'session' || run.ended || !run.secret || !sameTicket(secret, run.secret)) return false
+    if (run.token && event === 'Stop') this.calls.turnOver(run.token)
     /* A subagent's turn ended (research.ts): nothing about the session's own state, and its session
        is the subagent's, never the conversation's. */
     if (event === 'SubagentStop') {
@@ -3213,6 +3236,7 @@ export class Runs {
 
   /** End everything: this process is stopping, and nothing it started may outlive it. */
   endAll(): void {
+    this.toolCalls?.stop()
     for (const run of this.runs.values()) {
       kill(run.pty)
       /* This process is going: the session's folder goes now, not when the pty says it exited. */

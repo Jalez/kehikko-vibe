@@ -46,6 +46,15 @@ framing it: a session belongs to a project, and only a host says which.
   (a module put on or taken off, the conversation moved) is told after its next tool call, through
   Vibe's `post_tool` hook (`additional_context`). *What this conversation was told* in the Run menu
   shows it as plain text.
+- **A space opens its own conversation, and never another** (the agent kit's `page/open-step`): not the one
+  last open there, and never a run Root started in it. Runs are listed at their space while they work and
+  leave it by themselves once they end done and idle; their sessions are kept (`record/runs`). When a space
+  holds other conversations that will not leave by themselves, the module says so in the Inbox — each by title,
+  what it is doing and when it was last active — and a strip above the conversation lists them with a
+  **Delete** beside each. Delete asks once and names what is lost; it is refused while that conversation is
+  working or waiting for you, and for the space's own. Vibe's command line has no command that deletes a saved
+  session, so Delete takes the conversation off the space and out of this module's record, and its session
+  stays where Vibe keeps it (`unified/<id>` under its sessions folder); Delete says where.
 - **The modules on its kehikko hold its commands to their rules** (guards, protocol 2.61.0). Vibe's
   `pre_tool` hook (`guard.sh`, on `file_system.bash`, `process.start` and `agents.spawn`) asks this
   module about each shell command, the session's and its subagents' (they inherit its hooks): one a

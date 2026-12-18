@@ -1,11 +1,11 @@
-import { afterAll, beforeAll, test } from 'bun:test'
+import { afterAll, beforeAll } from 'bun:test'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
-import { expectAgentConformance } from 'kehikot-module-protocol/testing'
+import { agentConformanceSteps } from 'kehikot-module-protocol/testing'
 
 import { answer } from '../doors.ts'
 import { freshToken } from '../doorConfig.ts'
@@ -29,9 +29,6 @@ const dir = () => {
   made.push(one)
   return one
 }
-afterAll(() => {
-  for (const one of made) rmSync(one, { recursive: true, force: true })
-})
 
 
 /**
@@ -43,30 +40,6 @@ afterAll(() => {
  */
 /** This module's own doors on a port the system gave: where a session's program says, through its hooks, which conversation it is. */
 let server: Server
-beforeAll(async () => {
-  server = createServer((request, response) => {
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
-    const chunks: Buffer[] = []
-    request.on('data', (chunk: Buffer) => chunks.push(chunk))
-    request.on('end', () => {
-      const text = Buffer.concat(chunks).toString('utf8')
-      let body: Record<string, unknown> | null = null
-      try {
-        body = text ? (JSON.parse(text) as Record<string, unknown>) : null
-      } catch {
-        body = null
-      }
-      void answer(request.method ?? 'GET', url.pathname, url.searchParams, body, String(request.headers['x-module-ticket'] ?? '')).then((reply) => response.writeHead(reply?.status ?? 404).end())
-    })
-  })
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
-  const { port } = server.address() as AddressInfo
-  theRuns().port = () => port
-})
-afterAll(() => {
-  theRuns().port = () => null
-  server.close()
-})
 
 /** Every run of the stand-in that held a conversation, its arguments (protocol 2.126.0). */
 const RUNS = join(dir(), 'runs')
@@ -117,7 +90,7 @@ async function resumed(conversation: string): Promise<{ ok: true } | { ok: false
 function standIn(behaviour: { bootMs: number; fails?: boolean }): () => void {
   const bin = dir()
   for (const name of ['vibe', 'vibe.ts']) {
-    copyFileSync(join(import.meta.dir, 'stand-in', name), join(bin, name))
+    copyFileSync(join(import.meta.dir, '..', 'test', 'stand-in', name), join(bin, name))
     chmodSync(join(bin, name), 0o755)
   }
   const had = { PATH: process.env.PATH, STANDIN_BOOT_MS: process.env.STANDIN_BOOT_MS, STANDIN_BOOT_FAILS: process.env.STANDIN_BOOT_FAILS, STANDIN_RUNS: process.env.STANDIN_RUNS, STANDIN_WHERE: process.env.STANDIN_WHERE }
@@ -149,7 +122,11 @@ const OUTSIDE = '44444444-4444-4444-8444-444444444444'
 const LAUNCHED = '55555555-5555-4555-8555-555555555555'
 const WRITING = { epic: 'thesis', parts: [], kehikko: { key: 'k1a2b3c4' }, kehikkoName: 'writing' }
 
-test('meets the agent-module conformance', async () => {
+/**
+ * The shared conformance's steps (`agent-conformance.feature`, protocol 2.200.0), with the options this module's
+ * conformance test passed `expectAgentConformance`. Nothing is made until the first scenario needs it.
+ */
+export const conformanceSteps = agentConformanceSteps(async () => {
   const project = dir()
   /* A repository, for the worktrees a task is sent to (protocol 2.117.0). */
   git(project, 'init', '-q', '-b', 'main')
@@ -172,7 +149,7 @@ test('meets the agent-module conformance', async () => {
     hostHas: async (folder) => folder === project,
     told: (path, assigned) => runs.told(path, assigned),
   }
-  await expectAgentConformance({
+  return {
     manifest: MANIFEST,
     door: (method, path, query, body) => answer(method, path, query, body, null),
     project,
@@ -221,5 +198,36 @@ test('meets the agent-module conformance', async () => {
     },
     /* A started task is reported once Vibe has taken its brief: here, as soon as it booted or ended. */
     reportWithinMs: 30_000,
+  }
+})
+
+/** What the conformance's run needs around it: the folders it made go, and this module's doors on a port (when it has any). */
+export function conformanceHooks(): void {
+  afterAll(() => {
+    for (const one of made) rmSync(one, { recursive: true, force: true })
   })
-}, 90_000)
+  beforeAll(async () => {
+    server = createServer((request, response) => {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+      const chunks: Buffer[] = []
+      request.on('data', (chunk: Buffer) => chunks.push(chunk))
+      request.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        let body: Record<string, unknown> | null = null
+        try {
+          body = text ? (JSON.parse(text) as Record<string, unknown>) : null
+        } catch {
+          body = null
+        }
+        void answer(request.method ?? 'GET', url.pathname, url.searchParams, body, String(request.headers['x-module-ticket'] ?? '')).then((reply) => response.writeHead(reply?.status ?? 404).end())
+      })
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    const { port } = server.address() as AddressInfo
+    theRuns().port = () => port
+  })
+  afterAll(() => {
+    theRuns().port = () => null
+    server.close()
+  })
+}

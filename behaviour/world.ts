@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -72,9 +73,13 @@ export class VibeWorld implements PlacesWorld {
   /** A new conversation's id, with its session where Vibe keeps one (`unified/<id>`): it has been spoken to. */
   private conversation(title: string): string {
     this.n += 1
-    const id = `${String(this.n).padStart(8, '0')}-0000-4000-8000-${String(this.n).padStart(12, '0')}`
+    /* A fresh id each time: the module's runs live as long as the test process, so an id an earlier scenario used
+       would still name that scenario's run (and its title) here. */
+    const id = randomUUID()
     this.ids.set(title, id)
     const folder = join(unifiedRoot(), id)
+    /* Its session is Vibe's, under the test's home: removed with the scenario. */
+    this.made.push(folder)
     const generation = String(1).padStart(16, '0')
     mkdirSync(join(folder, 'generations', generation), { recursive: true })
     const at = Date.now() - (100 - this.n) * 60_000

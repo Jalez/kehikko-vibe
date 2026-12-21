@@ -24,8 +24,7 @@ export class ProgramWorld {
   }
 }
 
-export const programSteps = defineSteps<ProgramWorld>(step => {
-
+const launchSteps = defineSteps<ProgramWorld>(step => {
   // Start and resume the selected conversation
   step("a new Vibe conversation", w => {
     w.id = PROGRAM.newId()
@@ -76,7 +75,9 @@ export const programSteps = defineSteps<ProgramWorld>(step => {
   step("the launch leaves the program default alone", w => {
     expect(w.args).toEqual([])
   })
+})
 
+const skillAndPromptSteps = defineSteps<ProgramWorld>(step => {
   // Read the invocation rule for a manual skill
   step("a module offers a manual skill", w => {
     w.text = 'show-plan'
@@ -96,7 +97,9 @@ export const programSteps = defineSteps<ProgramWorld>(step => {
   step("the brief is delivered as task text", w => {
     expect(w.args).toEqual(['Task: resume'])
   })
+})
 
+const controlSteps = defineSteps<ProgramWorld>(step => {
   // Choose another conversation and control context
   step("the introduction is open beside a build conversation", w => {
     w.controls = rows[0]!
@@ -141,7 +144,9 @@ export const programSteps = defineSteps<ProgramWorld>(step => {
   step("the footer offers install-log and try-again", w => {
     expect(w.args).toEqual(expect.arrayContaining(["install-log", "try-again"]))
   })
+})
 
+const projectSteps = defineSteps<ProgramWorld>(step => {
   step("I choose a Vibe model", w => {
     w.text = 'mistral-small'
   })
@@ -182,6 +187,8 @@ export const programSteps = defineSteps<ProgramWorld>(step => {
     expect(contextOf(gaugeOf(metaOf(JSON.parse(w.text))))?.tokens).toBe(1000)
   })
 })
+
+export const programSteps = [...launchSteps, ...skillAndPromptSteps, ...controlSteps, ...projectSteps]
 
 const auth = { epic: 'auth', parts: [], kehikko: { key: 'k1a2b3c4' }, kehikkoName: 'Development' }
 

@@ -147,6 +147,7 @@ export async function bringConversation(raw: unknown, needs: ServiceNeeds): Prom
   /* A handle `start` answered (protocol 2.99.0) stands for the conversation it started, its run ended or not. */
   const id = held && !held.ended ? (held.settled ?? null) : needs.runs.sessionOf(asked.session)
   const answer = (outcome: ConversationsBringResult['outcome'], place: ConversationPlace | null, why = '', resumed = false): { status: number; body: ConversationsBringResult } => ({ status: 200, body: { outcome, place, resumed, why: why.slice(0, LIMITS.REASON) } })
+  if (held?.switchedFrom) return answer('declined', null, 'Close the switched terminal before moving the conversation.')
   if (!id || !needs.program.isId(id)) return answer('no-such-session', null, 'Vibe has not recorded that conversation.')
   const read = readPlaces(project)
   if (!read.ok) return answer('declined', null, read.error)

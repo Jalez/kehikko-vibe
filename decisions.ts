@@ -76,6 +76,10 @@ export function decisionPriority(row: ActivityRow): number {
 export class ChatCommands {
   private lines = new WeakMap<object, { session: string; prefix: string; sentAt: number }>()
 
+  reset(run: object): void {
+    this.lines.delete(run)
+  }
+
   input(run: { prompt: { chars: number; sentAt: number } }, session: string, data: string): string | null {
     const previous = this.lines.get(run)
     this.lines.delete(run)

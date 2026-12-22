@@ -1,4 +1,7 @@
 import { ambiguousHome, attachedIds, SessionStarts, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
+import { decisionItem, type DecisionRecord } from 'kehikot-agent-kit/run/decisions'
+import type { AgentMessage } from 'kehikot-module-protocol'
+import { ChatCommands, chatDecision, inboxDecisions, decisionRows, decisionPriority } from './decisions.ts'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { open as openFile, stat } from 'node:fs/promises'
@@ -32,7 +35,7 @@ import { Gauges } from './gauges.ts'
 import { contextOf, type Context } from './meter.ts'
 import { placeKey } from './place.ts'
 import { placeSpace, type SpaceStep } from './spaces.ts'
-import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, midTurn } from './cutoff.ts'
+import { cutOffs, cutOffWords, lastPrompt, midTurn } from './cutoff.ts'
 import { LABEL_CHARS, PROGRAM, TELLS, folderOfRecord, headOf, home, learnSession, learnedSession, recordFile, type Active, type ActiveStatus, type HookGroup, type Program, type Running, type State } from './program.ts'
 import { PLACE_TOKEN, recordedFolder, assign, attach, born, readsOnly, startedForSpace, byToken, follow, homeOf, isDetached, isPlaceless, placeAt, markSession, markSessions, note, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, passToken, tokenFor, type NamedPlace, type PlaceEntry, type Places } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
@@ -562,7 +565,8 @@ export interface Run {
    * the session, or a reply from the Inbox), when the agent asks a newer one, or when they dismiss it. Kept
    * in the record too (`keepDecision`), where it outlives this run.
    */
-  decision: (TurnEnd & { at: number }) | null
+  decision: (TurnEnd & { at: number; id: string }) | null
+  unfiled?: NonNullable<Run['decision']>[]
   /**
    * What the reminder after a stall needs (protocol 2.56.0, `turnReminder`): when its turn ended and
    * how, what the person typed or sent since, and whether it was already reminded (`remindStalls`).
@@ -799,7 +803,7 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     said.add(row.id)
     rows.push(row)
   }
-  rows.sort((a, b) => ACTIVITY_ORDER[a.state] - ACTIVITY_ORDER[b.state] || b.since - a.since || a.id.localeCompare(b.id))
+  rows.sort((a, b) => decisionPriority(a) - decisionPriority(b) || ACTIVITY_ORDER[a.state] - ACTIVITY_ORDER[b.state] || b.since - a.since || a.id.localeCompare(b.id))
   return rows.slice(0, ACTIVITY_ITEMS)
 }
 
@@ -828,25 +832,21 @@ function liveActivity(runs: Iterable<Run>, project: string | null): ActivityRow[
     }
     /* How its last turn ended (protocol 2.55.0), once it has: a finished session's item is this. */
     const end = run.state === 'finished' ? endOf(run) : null
-    /* A decision it asked for and the person has not answered (`decision`): an item of its own, kept
-       whatever its later turns ended with, and while it works on one. */
-    if (run.decision) {
-      const question = turnQuestion(run.decision, { module: ID, session: run.settled ?? run.id })
+    /* Before Vibe assigns a durable session id there is no address for Inbox replies. */
+    for (const question of run.unfiled ?? []) {
       rows.push({
-        id: `${run.settled ?? run.id}:decision`,
+        id: decisionItem(run.id, question.id),
         state: 'attention',
-        label: clip(run.decision.label ?? '', ACTIVITY_LABEL),
-        ...(Object.keys(place).length > 0 ? { place: { ...place, ...(place.parts ? { parts: [...place.parts] } : {}) } } : {}),
-        since: run.decision.at,
-        detail: clip(run.decision.detail, ACTIVITY_DETAIL),
+        label: clip(question.label ?? '', ACTIVITY_LABEL),
+        ...(placed ? { place } : {}),
+        since: question.at,
+        detail: clip(question.detail, ACTIVITY_DETAIL),
         event: DECISION_EVENT,
-        ...(question && run.settled ? { question } : {}),
-        session: run.settled ?? run.id,
+        session: run.id,
         project: run.projectPath,
       })
-      /* The turn that asked it: that item is the decision's, said once. */
-      if (end?.event === DECISION_EVENT) continue
     }
+    if (end?.event === DECISION_EVENT) continue
     if (!run.state) continue
     /* A question the person has already seen, or a conversation with no turn yet, is no Inbox line. */
     if (run.state === 'needs-you' && !needsYou(run)) continue
@@ -915,21 +915,7 @@ export function recordRows(places: Places, projectPath: string, now: number, tit
     const at = placeEntryFor(places, id)
     const place = rowPlace(at)
     /* Wherever it belongs, and to no place too: the question is the person's until they answer. */
-    if (entry.decision) {
-      const end = turnEnd({ told: { kind: DECISION_EVENT, label: entry.decision.text }, waking: null })
-      rows.push({
-        id: `${id}:decision`,
-        state: 'attention',
-        label: clip(end.label ?? '', ACTIVITY_LABEL),
-        ...(place ? { place } : {}),
-        since: entry.decision.at,
-        detail: clip(end.detail, ACTIVITY_DETAIL),
-        event: DECISION_EVENT,
-        question: turnQuestion(end, { module: ID, session: id })!,
-        session: id,
-        project: projectPath,
-      })
-    }
+    rows.push(...decisionRows(entry, projectPath, id, place, now))
     if (!at) continue
     const title = saidName({ label: entry.label, projectPath, id, started: Date.parse(entry.added) })
     const open = entry.cutOff?.open ?? []
@@ -1728,13 +1714,13 @@ export class Runs {
    * and what it was not told is typed together once it is back at its prompt. Never into a question on
    * screen or text the person has not sent. False when it cannot be now, and the loop tries again later.
    */
-  deliver(key: string, text: string): boolean {
+  deliver(key: string, text: string, messages: readonly AgentMessage[] = []): boolean {
     const run = this.runOf(key)
     if (!run || run.rested) return false
     if (this.deliveryState(run) !== 'idle' || !text.trim()) return false
     this.typeInto(run, text)
-    /* A reply the person sent from the Inbox answers it; a module's or another session's note does not. */
-    if (text.includes(PERSON_FRAME)) this.answered(run)
+    const session = run.settled
+    if (session && messages.some(one => one.answerItem)) this.resolve(run.projectPath, session, entry => inboxDecisions(entry, session, messages, this.now()))
     this.log(`vibe: a message came for ${run.settled ?? run.id}, idle at its prompt; typed into it`)
     return true
   }
@@ -1781,7 +1767,7 @@ export class Runs {
    * here with no viewer, and the messages typed in as its first prompt once it is at its prompt.
    * Never one open in another process (`start` refuses it).
    */
-  async resumeFor(key: string, text: string): Promise<boolean> {
+  async resumeFor(key: string, text: string, messages: readonly AgentMessage[] = []): Promise<boolean> {
     const where = this.asleep.get(key)
     if (!where || this.runOf(key)) return false
     const run = await this.start(where.projectPath, key, {
@@ -1803,7 +1789,7 @@ export class Runs {
     this.wakes.woke(key)
     const until = this.now() + RESUME_READY_MS
     while (!run.ended && this.now() < until) {
-      if (this.standing(run).state === 'idle') return this.deliver(run.settled ?? run.id, text)
+      if (this.standing(run).state === 'idle') return this.deliver(run.settled ?? run.id, text, messages)
       await new Promise((done) => setTimeout(done, 500))
     }
     return false
@@ -2019,7 +2005,11 @@ export class Runs {
     return {
       program: this.program,
       startedOf: (one) => this.startedOf(one),
-      host: (asked) => (this.options.place ?? hostPlace)(asked),
+      host: async (asked) => {
+        const answer = await (this.options.place ?? hostPlace)(asked)
+        if (answer?.messages) this.received(asked.token, answer.messages)
+        return answer
+      },
       doorsOf: (one) => doorNames ?? this.doorNamesOf(one),
       toldFile: (one) => (kit ? join(kit, 'kehikot', 'told.json') : this.toldFileOf(one)),
       kitOf: (one) => kit ?? this.kitOf(one),
@@ -2582,7 +2572,7 @@ export class Runs {
       note(run.projectPath, run.settled, { label, lastActive: known?.lastActive })
     }
     /* Asked before the record held it. */
-    if (run.decision) this.keepDecision(run.projectPath, run.settled, run.decision)
+    this.fileQuestions(run)
     if (label && label !== run.label) {
       run.label = label
       for (const viewer of run.viewers) viewer.say({ label, session: run.settled })
@@ -2630,14 +2620,14 @@ export class Runs {
    * record is found by the key, and how its turn ended is its own Inbox line, as a run's would be.
    * Null for a key no record of a known project holds.
    */
-  tellAdopted(token: string, kind: string, label: string): string | null {
+  tellAdopted(token: string, kind: string, label: string, choices?: string[]): string | null {
     if (!PLACE_TOKEN.test(token) || !(TURN_KINDS as readonly string[]).includes(kind)) return null
     const projects = [...new Set([...(placedKeys.has(token) ? [placedKeys.get(token)!] : []), ...this.projects])]
     for (const projectPath of projects) {
       const read = readPlaces(projectPath)
       const hit = read.ok ? byToken(read.value, token) : null
       if (!read.ok || !hit) continue
-      return this.tellRecorded(projectPath, read.value, hit, token, kind as TurnKind, label)
+      return this.tellRecorded(projectPath, read.value, hit, token, kind as TurnKind, label, choices)
     }
     return null
   }
@@ -2647,16 +2637,16 @@ export class Runs {
    * project may not be known here yet, or the record may not hold the key. The host says which project and
    * conversation it is; only one this module runs, with a record of its own, is told. A record with no key is given it.
    */
-  tellVouched(token: string, kind: string, label: string, place: Pick<DoorPlace, 'project' | 'conversation' | 'address'>): string | null {
+  tellVouched(token: string, kind: string, label: string, place: Pick<DoorPlace, 'project' | 'conversation' | 'address'>, choices?: string[]): string | null {
     if (!PLACE_TOKEN.test(token) || !(TURN_KINDS as readonly string[]).includes(kind) || (place.address && place.address.module !== ID)) return null
     this.know(place.project)
-    const found = this.tellAdopted(token, kind, label)
+    const found = this.tellAdopted(token, kind, label, choices)
     if (found !== null) return found
     const id = place.conversation
     const read = readPlaces(place.project)
     if (!id || !read.ok || !Object.hasOwn(read.value.sessions, id)) return null
     tokenFor(place.project, id, () => token)
-    return this.tellRecorded(place.project, read.value, { id, home: homeOf(read.value, id) }, token, kind as TurnKind, label)
+    return this.tellRecorded(place.project, read.value, { id, home: homeOf(read.value, id) }, token, kind as TurnKind, label, choices)
   }
 
   /** What is known of a key nothing was told for, for the log: never the key. */
@@ -2665,21 +2655,21 @@ export class Runs {
   }
 
   /** How a recorded conversation's turn ended, as its own Inbox line (`tellAdopted`). */
-  private tellRecorded(projectPath: string, places: Places, hit: { id: string; home: string | null }, token: string, kind: TurnKind, label: string): string {
+  private tellRecorded(projectPath: string, places: Places, hit: { id: string; home: string | null }, token: string, kind: TurnKind, label: string, choices?: string[]): string {
     const words = label.replace(/\s+/g, ' ').trim().slice(0, kind === 'needs-decision' ? 1000 : 120)
-    const told = { kind, label: words }
+    const told = { kind, label: words, choices }
     const end = turnEnd({ told, waking: 0 })
     const at = hit.home ? placeAt(places, hit.home) : null
     const place: NonNullable<ActivityRow['place']> = activityPlace(at) ?? {}
     const entry = places.sessions[hit.id]
     const question = turnQuestion(end, { module: ID, session: hit.id })
     /* A decision is its own item (`:decision`), kept in the record through the turns that follow until the
-       person answers (`keepDecision`) or the agent asks a newer one; how a later turn ended is the other. */
+       person answers (`keepDecision`); how a later turn ended is the other. */
     this.toldAdopted.delete(hit.id)
     if (end.event === DECISION_EVENT) {
-      const asked = { ...end, at: this.now() }
+      const asked = { ...end, at: this.now(), id: crypto.randomUUID() }
       this.keepDecision(projectPath, hit.id, asked)
-      return decisionReply(words, this.decisionStands(projectPath, hit.id, asked.at), this.answerWay(token, projectPath, hit.id))
+      return decisionReply(words, this.decisionStands(projectPath, hit.id, asked.id), this.answerWay(token, projectPath, hit.id))
     }
     const row: ActivityRow = {
       id: hit.id,
@@ -2709,14 +2699,14 @@ export class Runs {
    * end, or for a subagent that was running when it was said to. Null when the token is no running
    * session's.
    */
-  tellFinished(token: string, kind: string, label: string): string | null {
+  tellFinished(token: string, kind: string, label: string, choices?: string[]): string | null {
     if (!PLACE_TOKEN.test(token) || !(TURN_KINDS as readonly string[]).includes(kind)) return null
     const run = [...this.runs.values()].find((one) => one.what === 'session' && !one.ended && one.token === token)
     if (!run) return null
     /* A decision's question is shown whole (protocol 2.55.0: up to the item's question limit, said by `readTellFinished`). */
     const words = label.replace(/\s+/g, ' ').trim().slice(0, kind === 'needs-decision' ? 1000 : 120)
-    if (run.secret === null) return this.tellUnheard(run, token, kind as TurnKind, words)
-    run.told = { event: kind, label: words || (kind === RESEARCH_COMPLETE_EVENT ? run.label || 'Research' : ''), at: this.now() }
+    if (run.secret === null) return this.tellUnheard(run, token, kind as TurnKind, words, choices)
+    run.told = { event: kind, choices, label: words || (kind === RESEARCH_COMPLETE_EVENT ? run.label || 'Research' : ''), at: this.now() }
     if (kind === RESEARCH_COMPLETE_EVENT && run.agents.size) return 'Noted. The person is told “Research complete” when this turn ends, or when the subagent saying this finishes.'
     const way = this.answerWay(token, run.projectPath, run.settled ?? run.id)
     return kind === DECISION_EVENT && way !== 'typed' ? decisionReply(run.told.label, 'turn-end', way) : toldReply({ kind: kind as TurnKind, label: run.told.label }, true)
@@ -2728,7 +2718,7 @@ export class Runs {
    * Inbox item at once, kept as any other. Anything else is not kept: the Inbox shows the session by
    * its state.
    */
-  private tellUnheard(run: Run, token: string, kind: TurnKind, words: string): string {
+  private tellUnheard(run: Run, token: string, kind: TurnKind, words: string, choices?: string[]): string {
     const id = run.settled ?? run.id
     if (kind !== DECISION_EVENT) {
       /* Its turn's end is not heard, but it was told (#748): when it stops working, its line is this finished
@@ -2739,16 +2729,14 @@ export class Runs {
       /* Whether a page passes this project's list on to the host now; else it is kept until one does, and the agent is told so. */
       return endReply(kind, this.shownIn(run.projectPath) ? 'now' : 'kept')
     }
-    const end = turnEnd({ told: { kind, label: words }, waking: 0 })
-    run.decision = { ...end, at: this.now() }
-    if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
-    else this.changed()
-    return decisionReply(words, this.decisionStands(run.projectPath, id, run.decision.at), this.answerWay(token, run.projectPath, id))
+    const end = turnEnd({ told: { kind, label: words, choices }, waking: 0 })
+    const question = this.askDecision(run, end)
+    return decisionReply(words, this.decisionStands(run.projectPath, id, question), this.answerWay(token, run.projectPath, id))
   }
 
   /** Where a conversation's question, kept at `at`, stands with the person. */
-  private decisionStands(projectPath: string, id: string, at: number): Standing {
-    if (!this.activity(projectPath).some((row) => row.id === `${id}:decision` && row.since === at)) return 'nowhere'
+  private decisionStands(projectPath: string, id: string, question: string): Standing {
+    if (!this.activity(projectPath).some((row) => row.id === decisionItem(id, question))) return 'nowhere'
     return this.shownIn(projectPath) ? 'now' : 'kept'
   }
 
@@ -2820,12 +2808,9 @@ export class Runs {
        declared, or else a stall. Vibe's hooks say nothing of background work or scheduled wake-ups,
        and it has no hook at a refusal (program.ts, `TELLS`): `waking` is null, nothing is refused. */
     if (event === 'Stop') {
-      const told = run.told && (TURN_KINDS as readonly string[]).includes(run.told.event) ? { kind: run.told.event as TurnKind, label: run.told.label } : null
+      const told = run.told && (TURN_KINDS as readonly string[]).includes(run.told.event) ? { kind: run.told.event as TurnKind, label: run.told.label, choices: run.told.choices } : null
       run.turnEnd = turnEnd({ told, waking: null, folder: run.cwd || run.projectPath })
-      if (run.turnEnd.event === DECISION_EVENT) {
-        run.decision = { ...run.turnEnd, at: this.now() }
-        if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
-      }
+      if (run.turnEnd.event === DECISION_EVENT) this.askDecision(run, run.turnEnd)
       run.told = null
       run.reminder.ended(this.now(), run.turnEnd.event === STALLED_EVENT)
       this.recordTurn(run, run.turnEnd)
@@ -3055,10 +3040,9 @@ export class Runs {
    * host never closes it on its own. Going to work counts where the record is kept (`readCutOffs`).
    */
   private outlived(row: ActivityRow): boolean {
-    /* A question: a key is not an answer, sending is. */
-    const sent = row.id.endsWith(':decision')
-    const session = row.id.startsWith('cut-off:') ? row.id.slice(8) : row.id.startsWith('resumed:') ? row.id.slice(8) : row.id.endsWith(':decision') ? row.id.slice(0, -9) : row.state === 'attention' && !row.id.includes(':') ? row.id : null
-    return session !== null && this.engagedAfter(row.project, session, row.since, false, sent)
+    if (row.event === DECISION_EVENT) return false
+    const session = row.id.startsWith('cut-off:') ? row.id.slice(8) : row.id.startsWith('resumed:') ? row.id.slice(8) : row.state === 'attention' && !row.id.includes(':') ? row.id : null
+    return session !== null && this.engagedAfter(row.project, session, row.since, false, false)
   }
 
   /**
@@ -3093,17 +3077,61 @@ export class Runs {
   }
 
   /** Hand the program what the page's emulator sent (the kit's `type`). */
+  private readonly commands = new ChatCommands()
+
   type(run: Run, data: string): void {
+    const session = run.settled
+    const command = session && !run.ended && !run.holding && run.status === 'idle' && run.state !== 'needs-you'
+      ? this.commands.input(run, session, data) : null
     this.viewed.type(run, data)
+    if (session && command) this.resolve(run.projectPath, session, entry => !!chatDecision(entry, command, this.now()))
   }
 
-  /** The person answered the session: the decision it was waiting on goes (the kit's `answered`). */
-  private answered(run: Run): void {
-    this.viewed.answered(run)
+  private resolve(project: string, session: string, edit: (entry: DecisionRecord) => boolean): void {
+    const result = markSession(project, session, edit)
+    if (!result.ok) return this.log(result.error)
+    this.recount(project)
   }
 
-  /** Keep a conversation's question in its record, or take it away (the kit's `keepDecision`). */
-  private keepDecision(projectPath: string, id: string, decision: (TurnEnd & { at: number }) | null): void {
+  private decisionProject(token: string): string | undefined {
+    if (!PLACE_TOKEN.test(token)) return
+    const known = this.startedOf(token)?.projectPath ?? placedKeys.get(token)
+    if (known) return known
+    for (const project of this.projects) {
+      const read = readPlaces(project)
+      if (read.ok && byToken(read.value, token)) return project
+    }
+  }
+
+  received(token: string, messages: readonly AgentMessage[]): void {
+    if (!messages.some(one => one.from.person && one.answerItem)) return
+    const project = this.decisionProject(token)
+    if (!project) return
+    const read = readPlaces(project)
+    const hit = read.ok && byToken(read.value, token)
+    if (hit) this.resolve(project, hit.id, entry => inboxDecisions(entry, hit.id, messages, this.now()))
+  }
+
+  private askDecision(run: Run, end: TurnEnd): string {
+    run.decision = { ...end, at: this.now(), id: crypto.randomUUID() }
+    if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
+    else {
+      run.unfiled ??= []
+      run.unfiled.push(run.decision)
+      this.changed()
+    }
+    return run.decision.id
+  }
+
+  private fileQuestions(run: Run): void {
+    if (!run.settled || !run.unfiled) return
+    const questions = run.unfiled
+    delete run.unfiled
+    for (const question of questions) this.keepDecision(run.projectPath, run.settled, question)
+  }
+
+  /** Keep a conversation's question in its record (the kit's `keepDecision`). */
+  private keepDecision(projectPath: string, id: string, decision: Run['decision']): void {
     this.viewed.keepDecision(projectPath, id, decision)
   }
 
@@ -3437,7 +3465,7 @@ export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, s
     const messages = wakeMessages(data).filter((one) => answersQuestion(one, once))
     return { ...data, messages, unread: messages.length }
   }
-  return messageDelivery({ module: 'kehikot.vibe', queues: false, sessions, filter, asker: ask, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
+  return messageDelivery({ module: 'kehikot.vibe', queues: false, sessions, filter, asker: ask, type: (key, text, messages) => runs.deliver(key, text, messages), resume: (key, text, messages) => runs.resumeFor(key, text, messages), log })
 }
 
 export function theRuns(log: (line: string) => void = () => {}): Runs {

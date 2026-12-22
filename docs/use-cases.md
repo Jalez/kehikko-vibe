@@ -72,3 +72,7 @@ Run `bun test` as in module CI. Each scenario below names a journey in its linke
 ## UC-VIBE-12 [Retry a failed installation](../behaviour/program.feature)
 
 - Inspect a failed installation and retry
+
+## UC-VIBE-13 [Answer one pending decision](../behaviour/decisions.feature)
+
+The Inbox keeps each question and its options through new tasks and restarts. Reply on its own item or type a command at an empty idle Vibe prompt using the displayed code. Use `reply CODE answer`, `cancel CODE` or `supersede OLD NEW` to confirm that a newer question replaces an older one. Edited or pasted commands may be ignored. A repeated reply cannot settle another question.

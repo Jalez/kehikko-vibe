@@ -1,3 +1,5 @@
+import { reserveStart, releaseStart } from 'kehikot-agent-kit/record/attachment'
+import { change as changeAttachment } from './recordStorage.ts'
 import { ambiguousHome, attachedIds, SessionStarts, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
 import { decisionItem, type DecisionRecord } from 'kehikot-agent-kit/run/decisions'
 import type { AgentMessage } from 'kehikot-module-protocol'
@@ -2197,7 +2199,7 @@ export class Runs {
   }
 
   private async start(projectPath: string, id: string, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
-    const launch = () => this.launchSession(projectPath, id, asked)
+    const launch = (reservedToken?: string) => this.launchSession(projectPath, id, reservedToken, asked)
     if (asked.placeless) return launch()
     const key = placeKey(asked.place)
     const task = Boolean(asked.task)
@@ -2214,11 +2216,22 @@ export class Runs {
         if (!run.settled) return task || asked.session ? refused() : run
         if (asked.session === run.settled) return run
       }
-      return launch()
+      if (asked.session) return launch()
+      const reservedToken = freshToken()
+      const saved = changeAttachment(projectPath, (record) => reserveStart(record, key, id, reservedToken), true)
+      if (!saved.ok) return { code: CLOSED.refused, why: saved.error }
+      let started = false
+      try {
+        const run = await launch(reservedToken)
+        started = !('code' in run)
+        return run
+      } finally {
+        if (!started) changeAttachment(projectPath, (record) => releaseStart(record, key, id), true)
+      }
     }, refused)
   }
 
-  private async launchSession(projectPath: string, id: string, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
+  private async launchSession(projectPath: string, id: string, reservedToken: string | undefined, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
     const found = this.program.find()
     if (!found.file) return { code: CLOSED.missing, why: `${this.program.name} is not installed.` }
     /* The look at what a restart cut off goes first: it may be this very conversation. */
@@ -2270,7 +2283,7 @@ export class Runs {
     let everywhere: HostPlace['everywhere'] = null
     let kehikkoSkills: HostPlace['kehikkoSkills'] = null
     if (able.configures) {
-      token = (settled ? tokenFor(projectPath, settled, freshToken) : null) ?? freshToken()
+      token = (settled ? tokenFor(projectPath, settled, freshToken) : reservedToken) ?? freshToken()
       this.issue(token, { projectPath, projectId, place: asked.place })
       const kehikko = asked.place.kehikko && 'key' in asked.place.kehikko ? asked.place.kehikko.key : null
       /* The doors and, beside them, the modules on the kehikko — the latter for the skills' needs:
@@ -2558,7 +2571,7 @@ export class Runs {
       if (this.taskIds.has(run.id)) this.taskIds.add(run.settled)
       /* A task started with no place, now or before a restart, is only listed where it opens (Jalez/kehikko#827). */
       const placeless = run.placeless || (record.ok && isPlaceless(record.value, run.settled))
-      const written = born(run.projectPath, run.place, run.settled, run.token, { label, lastActive: known?.lastActive, ...(run.step ? { step: run.step } : {}), ...(run.prepare ? { prepare: true } : {}), ...(run.task ? { task: true } : {}), ...(placeless ? { placeless: true } : {}), title: this.titles.get(run.settled), folder: run.folder ?? null })
+      const written = born(run.projectPath, run.place, run.settled, run.token, { handle: run.id, label, lastActive: known?.lastActive, ...(run.step ? { step: run.step } : {}), ...(run.prepare ? { prepare: true } : {}), ...(run.task ? { task: true } : {}), ...(placeless ? { placeless: true } : {}), title: this.titles.get(run.settled), folder: run.folder ?? null })
       if (!written.ok) this.log(`vibe: ${written.error}`)
       run.place = null
       if (run.state) this.markWorking(run.projectPath, run.settled, run.state, !run.joined)
@@ -2586,6 +2599,7 @@ export class Runs {
       this.log(`vibe: the installer exited with ${exitCode}; ${found.file ?? 'no binary found'}`)
     } else {
       await this.settle(run).catch(() => {})
+      if (run.key && !run.placeless && !run.settled) changeAttachment(run.projectPath, (record) => releaseStart(record, run.key!, run.id), true)
       this.log(`vibe: session ${run.settled ?? run.id} ended (${exitCode})`)
     }
     for (const viewer of [...run.viewers, ...run.joining.keys()]) viewer.close(code, why)

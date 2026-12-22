@@ -1,6 +1,6 @@
 import { change } from '../recordStorage.ts'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
@@ -141,6 +141,38 @@ export class VibeWorld implements PlacesWorld {
       places.places[key]!.sessions.push(id)
       places.sessions[id] = { added: new Date().toISOString(), lastActive: null, label: title, home: key, ...(task ? { task: true as const } : {}) }
     }))
+  }
+
+  async failedStart(space: string): Promise<void> {
+    const project = this.dir('fresh')
+    const place = this.place(space)
+    const folder = join(project, '.kehikot', 'vibe')
+    mkdirSync(folder, { recursive: true })
+    const key = this.key(space)
+    const file = join(folder, 'places.json')
+    const program: Program = {
+      ...this.program_,
+      settled: async () => null,
+      supports: async (file) => ({ ...await this.program_.supports(file), backgrounds: false, tells: false, plugins: false, configures: false }),
+    }
+    const calls: boolean[] = []
+    const runs = new Runs({ program, spawn: () => {
+      calls.push(Boolean(JSON.parse(readFileSync(file, 'utf8')).starting?.[key]?.handle))
+      throw new Error('simulated spawn failure')
+    }, screen: headless, every: null, watchEvery: null })
+    const open = () => runs.open({ what: 'session', projectPath: project, place, session: null, cols: 120, rows: 40 }, { say() {}, output() {}, close() {} })
+    chmodSync(folder, 0o500)
+    try {
+      const first = await open()
+      if (!('code' in first) || calls.length || !first.why.includes('save')) throw new Error('A failed write must refuse the start before spawn')
+    } finally {
+      chmodSync(folder, 0o700)
+    }
+    await Promise.all([open(), open()])
+    if (JSON.stringify(calls) !== '[true]') throw new Error(`Expected one reserved launch, got ${JSON.stringify(calls)}`)
+    if (JSON.parse(readFileSync(file, 'utf8')).starting?.[key]) throw new Error('Failed spawn left a reservation')
+    await open()
+    if (JSON.stringify(calls) !== '[true,true]') throw new Error('Failed launch prevented a retry')
   }
 
   async staleDetach(space: string): Promise<void> {

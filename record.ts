@@ -288,7 +288,7 @@ export function born(
   about: BornAbout = {},
   now = Date.now(),
 ): Result<Places> {
-  return change(projectPath, (places) => belong.born(places, place, id, token, about, now))
+  return change(projectPath, (places) => belong.born(places, place, id, token, about, now), true)
 }
 
 /**
@@ -304,7 +304,7 @@ export function assign(
   options: AssignOptions = {},
   now = Date.now(),
 ): Result<Places> {
-  return change(projectPath, (places) => belong.assign(places, place, id, options, now))
+  return change(projectPath, (places) => belong.assign(places, place, id, options, now), true)
 }
 
 /** A conversation this module did not start, reported by Vibe: listed as not yet assigned until somebody says. */
@@ -361,7 +361,7 @@ export function disconnect(projectPath: string | null | undefined, id: string, n
     const session = places.sessions[id]!
     delete session.home
     session.detached = new Date(now).toISOString()
-  })
+  }, true)
 }
 
 /**

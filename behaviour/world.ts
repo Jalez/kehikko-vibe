@@ -1,3 +1,4 @@
+import { placedGuardsSchema } from 'kehikot-module-protocol'
 import { tidy } from '../recordModel.ts'
 import { change } from '../recordStorage.ts'
 import { randomUUID } from 'node:crypto'
@@ -187,29 +188,61 @@ export class VibeWorld implements PlacesWorld {
     this.must(change(this.project, (places) => { places.sessions[old]!.token = token }, true))
     const program: Program = {
       ...this.program_,
-      supports: async (file) => ({ ...await this.program_.supports(file), backgrounds: false, lists: true, plugins: false, configures: true }),
+      supports: async (file) => ({ ...await this.program_.supports(file), backgrounds: false, lists: true, plugins: false, configures: false }),
     }
+    const guards = placedGuardsSchema.parse([{ module: 'kehikot.queue', name: 'Queue', guard: {
+      id: 'test', tool: 'shell', match: { commands: ['bun test'] }, action: 'rewrite', rewrite: 'queue {command}', why: 'Use queue',
+    } }])
+    let delay = false
+    let requested!: () => void
+    let resume!: () => void
+    const waiting = new Promise<void>(resolve => { requested = resolve })
+    const release = new Promise<void>(resolve => { resume = resolve })
     const runs = new Runs({
       program, screen: headless, every: null, watchEvery: null, meterEvery: null,
-      host: null, doors: async () => [], place: async () => null, configBase: this.dir('config'),
+      host: null, doors: async () => [], posting: async () => ({ action: 'none' }),
+      place: async () => {
+        if (delay) {
+          requested()
+          await release
+        }
+        return { doors: [], modules: [], absent: [], everywhere: null, messages: null, messagesMore: 0, guards }
+      }, configBase: this.dir('config'),
       spawn: () => ({ pid: 0, write() {}, resize() {}, kill() {}, onData() {}, onExit() {} }),
     })
+    const seen: string[] = []
     const run = await runs.open({ what: 'session', projectPath: this.project, place: this.place('Auth'), session: old, cols: 120, rows: 40 },
-      { say() {}, output() {}, close() {} })
+      { say(message) { if (typeof message.session === 'string') seen.push(message.session) }, output() {}, close() {} })
     if ('code' in run) throw new Error(run.why)
+    // Supply the fake process's token without installing a terminal configuration.
+    run.token = token
     const owns = () => runs.deliverySessions().some((one) => one.own && one.token === token)
-    if (run.token !== token || !owns()) throw new Error('Original session did not own delivery')
+    if (!owns()) throw new Error('Original session did not own delivery')
     const switchTo = async (id: string) => {
       this.running.splice(0, this.running.length, { session: id, kind: 'interactive', called: 'interactive', handle: null, pid: run.pty.pid, cwd: this.project, startedAt: 1, name: to })
       await runs.track(run)
-      if (run.settled !== id) throw new Error('The terminal did not switch')
+      if (run.settled !== old || runs.sessionOf(old) !== old || (id !== old && (runs.find(id) === run || seen.includes(id)))) {
+        throw new Error('A terminal switch changed the original viewer or session address')
+      }
     }
     this.must(change(this.project, places => {
+      places.sessions[old]!.decision = { at: 42, text: 'Original?', choices: [] }
       places.sessions[next]!.decision = { at: 42, text: 'Private?', choices: [] }
     }, true))
+    const shell = { tool_name: 'file_system.bash', tool_input: { command: 'bun test' } }
+    const rewrite = await runs.guard(old, token, shell, false)
+    if (!JSON.stringify(rewrite).includes('KEHIKOT_PLACE=' + token)) throw new Error('Expected the original tool rewrite')
+    delay = true
+    const late = runs.context('PostToolUse', old, token)
+    await Promise.race([waiting, late.then(() => { throw new Error('Context never reached the fake host') })])
     const extra = this.conversation('Unassigned')
     for (const id of [next, extra]) {
       await switchTo(id)
+      resume()
+      if (await late) throw new Error('Late context reached the switched terminal')
+      const blocked = await runs.guard(id, token, shell, false)
+      if (!blocked || typeof blocked !== 'object' || !('decision' in blocked) || blocked.decision !== 'deny' ||
+          JSON.stringify(blocked).includes(token)) throw new Error('Switched terminal inherited a cached rewrite')
       if (runs.conversationOfRun(run.id) || runs.sessionOf(run.id) !== run.id ||
           await runs.standaloneOf(run.id) || runs.toldFor(this.project, id)) throw new Error('Switched terminal leaked a session alias')
       runs.reported(run, { state: 'idle', kind: null })
@@ -220,7 +253,7 @@ export class VibeWorld implements PlacesWorld {
         throw new Error('Switched terminal filed a question')
       }
       flushRecord()
-      if (this.onDisk().sessions[next]?.decision?.id !== 'legacy-42') throw new Error('Switched terminal cancelled another question')
+      if ([old, next].some(key => this.onDisk().sessions[key]?.decision?.id !== 'legacy-42')) throw new Error('Switched terminal cancelled another question')
       if (owns() || (await runs.recordedPlace(token, this.project)).place ||
           byToken(this.onDisk(), token)?.id !== old) throw new Error('Switched terminal inherited authority')
     }
@@ -235,6 +268,10 @@ export class VibeWorld implements PlacesWorld {
     const old = this.id(from)
     const next = this.id(to)
     const token = 'session-change-test-key-123456'
+    const program: Program = { ...this.program_, topOf: async () => ({ id: next }) }
+    const runs = new Runs({ program, spawn: () => { throw new Error('unexpected spawn') }, screen: headless, every: null, watchEvery: null })
+    runs.know(this.project)
+    await runs.recovered(this.project)
     this.must(change(this.project, (places) => { places.sessions[old]!.token = token }, true))
     const before = JSON.stringify(this.onDisk())
     const folder = join(this.project, '.kehikot', 'vibe')
@@ -250,8 +287,6 @@ export class VibeWorld implements PlacesWorld {
     if ((passed.ok && byToken(passed.value, token)?.id !== old) || JSON.stringify(this.onDisk()) !== before) {
       throw new Error('A cross-space switch moved the original token')
     }
-    const program: Program = { ...this.program_, topOf: async () => ({ id: next }) }
-    const runs = new Runs({ program, spawn: () => { throw new Error('unexpected spawn') }, screen: headless, every: null, watchEvery: null })
     const seen: string[] = []
     const result = await runs.open({ what: 'session', projectPath: this.project, place: this.place('Auth'), session: old, cols: 120, rows: 40 },
       { say(message) { if (typeof message.session === 'string') seen.push(message.session) }, output() {}, close() {} })

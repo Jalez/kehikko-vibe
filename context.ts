@@ -39,7 +39,7 @@ export async function autoFile(projectPath: string, place: NamedPlace, said: str
   if (!read.ok || leftAlone(read.value, said)) return false
   /* What it settles as: a sub-agent's thread (a hook run inside it) is the conversation that spawned it. */
   const session = await needs.program.settled(projectPath, said, 0)
-  if (!session) return false
+  if (!session || needs.current?.() === false) return false
   /* A sub-agent's thread whose conversation is filed already, or kept out: nothing is left to file, nor to wait for. */
   if (session !== said && leftAlone(read.value, session)) return true
   /* One token, one conversation: a conversation cleared into a new one in the same process is filed without it. */
@@ -78,7 +78,7 @@ const ownOfKey = (places: Places, key: string): string | null => (Object.hasOwn(
 
 /** File it now, or a moment later while Vibe writes its record of the prompt just sent. */
 async function fileSoon(projectPath: string, place: NamedPlace, session: string, token: string, needs: ContextNeeds, left = FILE_TRIES): Promise<void> {
-  if (await autoFile(projectPath, place, session, token, needs)) return
+  if (needs.current?.() === false || await autoFile(projectPath, place, session, token, needs)) return
   const read = readPlaces(projectPath)
   const entry = read.ok && Object.hasOwn(read.value.sessions, session) ? read.value.sessions[session] : undefined
   if (left <= 1 || !needs.later || (read.ok && homeOf(read.value, session)) || entry?.ignored || entry?.detached) return
@@ -189,7 +189,9 @@ export async function context(asked: { event: string; session: string; token: st
   const projectPath = root.value
   /* A tool ran: the conversation exists, or is about to. */
   await fileSoon(projectPath, started.place, session, token, needs)
+  if (needs.current?.() === false) return null
   const { input } = await placed(projectPath, started, session, token, needs)
+  if (needs.current?.() === false) return null
   /* The words are the protocol's, the same for every agent module; this module only delivers them. */
   const file = needs.toldFile(token)
   const told = readTold(file)
@@ -201,6 +203,7 @@ export async function context(asked: { event: string; session: string; token: st
   /* Sub-space-driven work (Jalez/kehikko#579): a start names the space's sub-spaces by path and where work that belongs to one goes, the same line in every agent module (`kehikot-agent-kit/serve/sub-spaces`). */
   const where = input.place ? spaceOf({ epic: input.place.epic, parts: input.place.parts.map((one) => one.id), space: input.place.space ?? null }) : null
   const subSpaces = where ? subSpacesNote((await needs.spacesTree?.(projectPath).catch(() => null)) ?? null, where, input.hostDoor ?? null) : null
+  if (needs.current?.() === false) return null
   const withSubSpaces = (said: string): string => (subSpaces ? `${said}\n${subSpaces}` : said)
   const text = notes.kind === 'start' ? withSkills(withSubSpaces(notes.text), token, needs) : notes.text
   const at = Date.now()

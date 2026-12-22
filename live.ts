@@ -558,13 +558,7 @@ export interface Run {
   task?: true
   /** A task started with no place (Jalez/kehikko#827): recorded as listed where it opened, with no home and not its own. */
   placeless?: true
-  /**
-   * The decision its agent asked the person for (`needs-decision`) and they have not answered: an
-   * Inbox item of its own, kept through the turns that follow — a module's report or another session's
-   * note typed in wakes it and it ends some other way. It goes when the person answers (sends what they typed in
-   * the session, or a reply from the Inbox), when the agent asks a newer one, or when they dismiss it. Kept
-   * in the record too (`keepDecision`), where it outlives this run.
-   */
+  /** Last question issued here. The record owns pending and closed questions once the session has an id. */
   decision: (TurnEnd & { at: number; id: string }) | null
   unfiled?: NonNullable<Run['decision']>[]
   /**
@@ -903,7 +897,7 @@ function rowPlace(entry: PlaceEntry | null): ActivityRow['place'] | undefined {
  *    off, or that failed, as its transcript says (cutoff.ts) — until the person moves the
  *    conversation on, which is a prompt typed in it after them. A dismissed one stays dismissed
  *    until another task is cut off (its `since` is the latest one's).
- *  - **`<session>:decision`, needs you**: the decision its agent asked for and the person has not
+ *  - **`<session>:decision:<id>`, needs you**: the decision its agent asked for and the person has not
  *    answered (`decision`), the same item its run says while it has one.
  *  - **`resumed:<session>`, finished**: the conversation was working when a restart cut it off,
  *    and was woken in the background and told so — until the person has it on screen, or a day.
@@ -3076,7 +3070,6 @@ export class Runs {
     this.viewed.resize(run, cols, rows)
   }
 
-  /** Hand the program what the page's emulator sent (the kit's `type`). */
   private readonly commands = new ChatCommands()
 
   type(run: Run, data: string): void {

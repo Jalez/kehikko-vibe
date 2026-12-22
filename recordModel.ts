@@ -1,6 +1,6 @@
 import { readDecisions, type DecisionRecord } from 'kehikot-agent-kit/run/decisions'
 export type { KeptDecision } from 'kehikot-agent-kit/run/decisions'
-import { KEHIKOT_DIR, taskStepSchema } from 'kehikot-module-protocol'
+import { KEHIKOT_DIR, messageChoicesSchema, taskStepSchema } from 'kehikot-module-protocol'
 import { type CutOff } from './cutoff.ts'
 import { folderOf } from 'kehikot-agent-kit/serve/folder'
 import { foldPlaces } from 'kehikot-agent-kit/record/places'
@@ -307,6 +307,9 @@ export function tidy(raw: unknown): Places {
       }
       const via = entry.seen?.via
       const cut = cutOffOf(entry.cutOff)
+      // Some legacy questions predate options. Preserve their text and any valid choices.
+      const legacy = entry.decision
+      const choices = messageChoicesSchema.safeParse(legacy?.choices)
       out.sessions[id] = {
         added: typeof entry.added === 'string' ? entry.added : '',
         label: typeof entry.label === 'string' ? entry.label.slice(0, 200) : '',
@@ -326,7 +329,7 @@ export function tidy(raw: unknown): Places {
           : {}),
         ...(typeof entry.resumed?.at === 'string' ? { resumed: { at: entry.resumed.at, ...(entry.resumed.told === true ? { told: true } : {}) } } : {}),
         ...(cut ? { cutOff: cut } : {}),
-        ...readDecisions(entry),
+        ...readDecisions(legacy ? { ...entry, decision: { ...legacy, choices: choices.success ? choices.data : [] } } : entry),
         ...(stepOf(entry.step) ? { step: stepOf(entry.step)! } : {}),
         ...(entry.prepare === true ? { prepare: true as const } : {}),
         ...(entry.task === true ? { task: true as const } : {}),

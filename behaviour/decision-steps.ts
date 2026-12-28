@@ -1,6 +1,7 @@
+import { decisionSession, askDecision, decisionTerminal, decisionPair } from 'kehikot-agent-kit/behaviour/decision-steps'
 import { expect } from 'bun:test'
 import { defineSteps } from 'kehikot-agent-kit/behaviour/gherkin'
-import { agentMessageSchema, typedMessages } from 'kehikot-module-protocol'
+import { typedMessages } from 'kehikot-module-protocol'
 import { Runs, headless } from '../live.ts'
 import { ID } from '../manifest.ts'
 import { PROGRAM } from '../program.ts'
@@ -8,43 +9,23 @@ import { born, flushRecord, readPlaces } from '../record.ts'
 import type { VibeWorld } from './world.ts'
 
 async function questions(w: VibeWorld) {
-  const session = w.conversation('Decision')
-  const place = { epic: 'auth', parts: [], kehikko: { key: 'k1a2b3c4' } }
-  const project = w.project
-  expect(born(project, place, session, null).ok).toBe(true)
+  const { session, project, history, open } = decisionSession(w, expect, born, readPlaces)
   let time = Date.now()
-  const make = () => new Runs({
-    program: { ...PROGRAM, active: async () => ({ known: true, active: [] }) },
-    spawn: () => ({ pid: 0, write() {}, resize() {}, kill() {}, onData() {}, onExit() {} }),
-    now: () => time, port: () => 9, doors: async () => [], place: async () => null,
-    screen: headless, every: null, watchEvery: null, meterEvery: null,
-  })
+  const make = () => new Runs(decisionTerminal(PROGRAM, headless, () => time))
   let runs = make()
-  const live = await runs.open({ what: 'session', projectPath: project, place, session, cols: 80, rows: 24 }, { output() {}, say() {}, close() {} })
-  if ('code' in live) throw new Error(live.why)
+  const live = await open((request, viewer) => runs.open(request, viewer))
   const token = live.token!
   const signal = (event: string) => expect(runs.heard(live.id, live.secret, event, session)).toBe(true)
-  const ask = () => {
-    runs.reported(live, { state: 'working', kind: null })
-    expect(runs.tellFinished(token, 'needs-decision', 'Proceed?', ['Yes', 'No'])).toBeTruthy()
-    signal('Stop')
-    runs.reported(live, { state: 'done', kind: null })
-    return live.decision!.id
-  }
+  const ask = askDecision(expect,
+    () => runs.reported(live, { state: 'working', kind: null }), () => { signal('Stop'); runs.reported(live, { state: 'done', kind: null }) },
+    (event, text, choices) => runs.tellFinished(token, event, text, choices),
+    () => live.decision!.id,
+  )
   const first = ask()
   const second = ask()
   const pending = async () => (await runs.inboxOf(project)).filter(row => row.event === 'needs-decision')
-  const item = (id: string) => `${session}:decision:${id}`
-  const code = async (id: string) => (await pending()).find(row => row.id === item(id))!.detail.split(' ')[4]!
-  const history = () => {
-    const read = readPlaces(project)
-    if (!read.ok) throw new Error(read.error)
-    return read.value.sessions[session]!.decisions!
-  }
-  const message = agentMessageSchema.parse({
-    id: 1, at: new Date().toISOString(), from: { module: 'kehikot.inbox', name: 'Inbox', person: true, session: null, place: { epic: null, kehikko: null } },
-    to: { session: { module: ID, session } }, answers: 'Proceed?', answerItem: { module: ID, id: item(first) }, body: 'Yes',
-  })
+  const pair = decisionPair(expect, 'kehikot.inbox', ID, session, first, second, pending)
+  const { item, code, message } = pair
   const chat = (line: string) => {
     for (const key of line + '\r') runs.type(live, key)
   }

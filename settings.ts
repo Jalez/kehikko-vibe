@@ -1,4 +1,5 @@
-import { AGENT_DEFAULTS, MODEL, agentSettingFields, agentSettingIssue, agentSettingsOf, type AgentSettings } from 'kehikot-agent-kit/serve/settings'
+import { settingsReader, spaceRunField } from 'kehikot-agent-kit/serve/settings-reader'
+import { AGENT_DEFAULTS, MODEL, agentSettingFields, type AgentSettings } from 'kehikot-agent-kit/serve/settings'
 import { KEHIKOT_DIR, settingsDeclarationSchema, type SettingField } from 'kehikot-module-protocol'
 
 import { folderFlags, foldersIssue, foldersOf } from './folders.ts'
@@ -63,20 +64,16 @@ export const SETTINGS: SettingField[] = agentSettingFields(
     },
   ]),
   settingsDeclarationSchema.parse([
-    {
-      key: 'spaceRunMode',
-      label: 'Permission mode for runs that spaces start',
+    spaceRunField({
       description:
         'For conversations Kehikot starts for a space, never for ones you open. Nobody is watching those, so a question about a tool stops one until you answer it. A run that only reads stays read-only whatever this says. Applies when a run starts; Vibe keeps the policy a conversation started with.',
-      type: 'choice',
       choices: [
         { value: SPACE_RUN_YOURS, label: 'Your default: as "When Vibe asks before acting" says; it usually stalls' },
         { value: 'smart-approve', label: 'Smart approve: safe calls run unasked; risky ones refused, seldom asked' },
         { value: 'accept-edits', label: 'Accept edits: edits files freely; asks before other tools, so it stalls' },
       ],
       default: 'smart-approve',
-      personOnly: true,
-    },
+    }),
   ]),
 )
 
@@ -88,15 +85,7 @@ export interface Settings extends AgentSettings {
 
 export const DEFAULTS: Settings = { resumeCutOff: AGENT_DEFAULTS.resumeCutOff, model: AGENT_DEFAULTS.model, agent: 'default', folders: [], wakeOnMessages: AGENT_DEFAULTS.wakeOnMessages, actOnMessages: AGENT_DEFAULTS.actOnMessages, remindTurnEnd: AGENT_DEFAULTS.remindTurnEnd, spaceRunMode: 'smart-approve' }
 
-/** Why `value` cannot be setting `key`, or null: the kit's one check, the folders by `foldersIssue`. */
-export function settingIssue(key: string, value: unknown): string | null {
-  return agentSettingIssue(SETTINGS, key, value, foldersIssue)
-}
-
-/** Settings off a file, each value the default where the file says nothing it could be; folders by spelling only. */
-export function settingsOf(raw: unknown): Settings {
-  return agentSettingsOf(raw, SETTINGS, foldersOf, DEFAULTS)
-}
+export const { settingIssue, settingsOf } = settingsReader(SETTINGS, DEFAULTS, foldersIssue, foldersOf)
 
 /**
  * The arguments a project's settings give a session started or resumed here: one `--add-dir` for each

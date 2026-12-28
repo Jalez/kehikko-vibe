@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { moduleSkills, includeSavedSkills, savedSkill, type GatherOptions as CommonOptions, type SkillSource, type GatheredSkill } from 'kehikot-agent-kit/serve/skill-discovery'
+import { removeKit, sessionFolder, sweepSessionFolders, writeUnguarded as writeLine, writeContextHook as installHook, skillReader } from 'kehikot-agent-kit/record/skill-files'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { WELL_KNOWN, missingNeeds, moduleSkillsSchema, needSaid, skillPath, skillTextIssue, type EverywhereSkill, type KehikkoSkill, type ProvidingManifest } from 'kehikot-module-protocol'
+import { skillTextIssue, type ProvidingManifest } from 'kehikot-module-protocol'
 import { registryDir } from 'kehikot-module-protocol/serve'
-import { writeWhenChanged, type TextFiles } from 'kehikot-agent-kit/record/quiet'
 import { configDirOf, type SessionDoor } from './doorConfig.ts'
 import { ID } from './manifest.ts'
 import { alive, home, vibeHome } from './program.ts'
@@ -15,43 +16,13 @@ export { PLUGIN_DIR, ORIGIN_SLOT, VERSION_SLOT, LAUNCH_KEY_SLOT, launchKeyFile, 
  * A session's skills, gathered and written into its folder
  * ------------------------------------------------------------------------ */
 
-const FETCH_MS = 1500
-
-export interface GatherOptions {
-  base?: string
-  fetch?: typeof fetch
-  log?: (line: string) => void
-  /** The project the session runs in: a skill of its own by a name is the person's. */
+export interface GatherOptions extends CommonOptions {
   projectPath?: string
-  /** Folders a person's own skills are in (`~/.vibe/skills`, `~/.agents/skills` by default): read, never written. */
   personal?: string[]
-  timeoutMs?: number
-  /** The session's place token: given, the folder also holds `context.sh` and what it needs beside it. */
-  token?: string | null
-  registration?: string
-  /** The modules on the session's kehikko by id, as the host lists them: those with no MCP door meet a skill's needs too. */
-  present?: readonly string[]
-  /** The skills the host keeps for every conversation (`everywhere`, protocol 2.23.0), or null when it did not say. */
-  everywhere?: readonly EverywhereSkill[] | null
-  /**
-   * The skills the person wrote for the session's kehikko (protocol 2.53.0), as the host handed them:
-   * each written as it is, before any module's, so a name the person chose is theirs.
-   */
-  kehikkoSkills?: readonly KehikkoSkill[] | null
-  /** What `context.sh` tells the agent after a call ran unguarded (`unguardedHook`): written beside the token. Absent: the script's own words. */
-  unguarded?: string | null
 }
 
 /** One skill of a session, as its context lists it. */
-export interface Listed {
-  name: string
-  description: string
-  implicit: boolean
-  /** The module that offers it. */
-  module: string
-  /** The module's name, for the person. */
-  by: string
-  /** `callable`: in the session's folder; `taken`: a skill of the person's own has the name, so Kehikot's was not given. */
+export interface Listed extends SkillSource {
   state: 'callable' | 'taken'
   /** True for a skill the person wrote for the kehikko (protocol 2.53.0): the notes list those, not `skillsText`. */
   kehikko?: boolean
@@ -68,31 +39,13 @@ export function personSkillDirs(env: NodeJS.ProcessEnv = process.env): string[] 
   return [join(vibeHome(env), 'skills'), join(home(env), '.agents', 'skills')]
 }
 
-async function getText(origin: string, path: string, options: GatherOptions): Promise<{ status: number; body: string } | null> {
-  const control = new AbortController()
-  const timer = setTimeout(() => control.abort(), options.timeoutMs ?? FETCH_MS)
-  try {
-    const response = await (options.fetch ?? fetch)(`${origin}${path}`, { signal: control.signal, headers: { accept: 'application/json, text/markdown, text/plain' } })
-    return { status: response.status, body: await response.text() }
-  } catch {
-    return null
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 /** This module as a kehikko-bound skill's need sees it: what it says it uses and reacts to. */
 const SELF: ProvidingManifest = { id: ID, reacts: ['parts'], declares: { uses: ['events:emit', 'activity:report'] } }
-
-const HERE_ORIGIN = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/
 
 /** The heading the session's context lists its skills under. */
 export const SKILLS_HEADING = 'Kehikot skills in this conversation'
 
-interface Gathered {
-  skill: VibeSkill
-  module: string
-  by: string
+interface Gathered extends GatheredSkill<VibeSkill> {
   kehikko?: boolean
 }
 
@@ -117,11 +70,7 @@ export const KEHIKKO_SKILL_BY = 'this kehikko'
 export async function sessionKit(doors: readonly SessionDoor[], options: GatherOptions = {}): Promise<Kit> {
   const log = options.log ?? (() => {})
   const { found } = await gatherSkills(doors, options, log)
-  const base = configDirOf(options.base)
-  mkdirSync(base, { recursive: true, mode: 0o700 })
-  chmodSync(base, 0o700)
-  const dir = mkdtempSync(join(base, 'session-'))
-  chmodSync(dir, 0o700)
+  const dir = sessionFolder(configDirOf(options.base))
 
   const personal = [...(options.personal ?? personSkillDirs()), ...(options.projectPath ? [join(options.projectPath, '.vibe', 'skills'), join(options.projectPath, '.agents', 'skills')] : [])]
   const skills: Listed[] = []
@@ -165,7 +114,7 @@ async function gatherSkills(doors: readonly SessionDoor[], options: GatherOption
   }
   for (const one of skillDeclarations()) take(one.name, { text: skillText(one.name)!, module: ID, by: 'Vibe' })
 
-  const { gathered, nameOf } = await moduleSkills(doors, options, log)
+  const { gathered, nameOf } = await moduleSkills(doors, options, log, SELF, 'Vibe', 'vibe')
   for (const list of gathered) for (const one of list) take(one.skill.name, { text: one.text, module: one.module, by: nameOf(one.module) })
 
   /* The skills the host keeps for every conversation: this module's own from here, every other's from the origin the host names. */
@@ -173,117 +122,14 @@ async function gatherSkills(doors: readonly SessionDoor[], options: GatherOption
     (options.everywhere ?? []).map(async (one) => {
       if (found.get(one.name)) return { one, text: null }
       if (one.module === ID) return { one, text: skillText(one.name) }
-      if (!HERE_ORIGIN.test(one.origin)) {
-        log(`vibe: skill ${one.name} from ${one.module} left out — ${one.origin} is not on this computer`)
-        return { one, text: null }
-      }
-      const got = await getText(one.origin, skillPath(one.name), options)
-      if (!got || got.status !== 200 || skillTextIssue(got.body, one.name)) {
-        log(`vibe: skill ${one.name} from ${one.module}, kept for every conversation, could not be read at ${one.origin} — left out`)
-        return { one, text: null }
-      }
-      return { one, text: got.body }
+      return savedSkill(one, options, log, 'vibe', 'left out')
     }),
   )
-  for (const { one, text } of texts) if (text !== null) take(one.name, { text, module: one.module, by: one.module === 'kehikko' ? 'Kehikot' : nameOf(one.module) })
+  includeSavedSkills(texts, take, nameOf)
   return { found }
 }
 
-async function moduleSkills(doors: readonly SessionDoor[], options: GatherOptions, log: NonNullable<GatherOptions['log']>) {
-  const origins = new Map<string, string>()
-  for (const door of doors) {
-    if (door.module === ID) continue
-    try {
-      const origin = new URL(door.url).origin
-      if (!origins.has(origin)) origins.set(origin, door.module)
-    } catch {
-      /* Not a URL. */
-    }
-  }
-  /* First every module's manifest, so that a skill's needs are judged on all of them. */
-  const manifests = await Promise.all(
-    [...origins].map(async ([origin, module]) => {
-      const said = await getText(origin, WELL_KNOWN, options)
-      if (said === null) {
-        log(`vibe: ${module} did not answer at ${origin} — its skills are not loaded in this session`)
-        return null
-      }
-      if (said.status !== 200) return null
-      try {
-        return { origin, module, manifest: JSON.parse(said.body) as ProvidingManifest & { name?: unknown; declares?: { skills?: unknown } } }
-      } catch {
-        return null
-      }
-    }),
-  )
-  const present: (string | ProvidingManifest)[] = [SELF, ...doors.map((door) => door.module), ...(options.present ?? [])]
-  const names = new Map<string, string>([[ID, 'Vibe']])
-  for (const one of manifests) {
-    if (!one?.manifest || typeof one.manifest.id !== 'string') continue
-    present.push(one.manifest)
-    if (typeof one.manifest.name === 'string' && one.manifest.name.trim()) names.set(one.manifest.id, one.manifest.name.trim().slice(0, 80))
-  }
-  const nameOf = (id: string) => names.get(id) ?? id
-  const gathered = await Promise.all(
-    manifests.map(async (one) => {
-      if (!one) return []
-      const { origin, module, manifest } = one
-      const parsed = moduleSkillsSchema.safeParse(manifest.declares?.skills ?? [])
-      if (!parsed.success) {
-        log(`vibe: ${module} declares skills that are not a valid list — none loaded`)
-        return []
-      }
-      const declared = parsed.data.filter((skill) => {
-        const missing = missingNeeds(skill, present)
-        if (missing.length) log(`vibe: skill ${skill.name} from ${module} left out — it needs ${missing.map((need) => needSaid(need)).join(', ')} on this kehikko`)
-        return missing.length === 0
-      })
-      const texts = await Promise.all(declared.map((skill) => getText(origin, skillPath(skill.name), options)))
-      return declared.flatMap((skill, i) => {
-        const got = texts[i]
-        if (!got || got.status !== 200) {
-          log(`vibe: ${module} did not give skill ${skill.name} (${got?.status ?? 'no answer'}) — left out`)
-          return []
-        }
-        const issue = skillTextIssue(got.body, skill.name)
-        if (issue) {
-          log(`vibe: skill ${skill.name} from ${module} refused — ${issue}`)
-          return []
-        }
-        return [{ module, skill, text: got.body }]
-      })
-    }).map((one) => one.catch(() => [])),
-  )
-  return { gathered, nameOf }
-}
-
-const STATES = new Set(['callable', 'taken'])
-
-/** The skills a session's folder lists; empty when it lists none or cannot be read. */
-export function kitSkills(dir: string | null): Listed[] {
-  if (!dir) return []
-  try {
-    const said = JSON.parse(readFileSync(join(dir, 'kehikot', 'skills.json'), 'utf8')) as unknown
-    if (!Array.isArray(said)) return []
-    return said.flatMap((one): Listed[] => {
-      if (!one || typeof one !== 'object') return []
-      const it = one as Record<string, unknown>
-      return typeof it.name === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(it.name) && typeof it.description === 'string'
-        ? [{
-            name: it.name,
-            description: it.description.slice(0, 1000),
-            implicit: it.implicit !== false,
-            module: typeof it.module === 'string' ? it.module : '',
-            by: typeof it.by === 'string' ? it.by.slice(0, 80) : '',
-            state: typeof it.state === 'string' && STATES.has(it.state) ? (it.state as Listed['state']) : 'callable',
-            ...(it.kehikko === true ? { kehikko: true } : {}),
-          }]
-        : []
-    })
-  } catch {
-    return []
-  }
-}
+export const kitSkills: (dir: string | null) => Listed[] = skillReader<Listed['state']>(['callable', 'taken'], true)
 
 /**
  * The skills a session has loaded, by name (the protocol's `holds`): those its folder holds. A
@@ -339,45 +185,17 @@ export const hooksFileIn = (dir: string): string => join(dir, '.vibe', 'hooks.to
 /** Where a session's folder keeps what `context.sh` tells the agent after a call ran unguarded. */
 export const UNGUARDED_FILE = join('kehikot', 'unguarded-says')
 
-/** How that line is written: to a temporary file and renamed, as a hook may be reading it; not at all when it says the same (`writeWhenChanged`). */
-const UNGUARDED_FILES: TextFiles = {
-  read: (file) => {
-    try {
-      return readFileSync(file, 'utf8')
-    } catch {
-      return null
-    }
-  },
-  write: (file, text) => {
-    const temporary = `${file}.${process.pid}.tmp`
-    writeFileSync(temporary, text, { mode: 0o600 })
-    renameSync(temporary, file)
-  },
-}
-
 /**
  * Write what `context.sh` tells the agent after a call ran unguarded into a session's folder, 0600,
  * beside its token — at its start and again whenever the work queue the host names changes. A folder
  * without its `kehikot/` is not a session's and is left alone. Never throws: false says it was not written.
  */
 export function writeUnguarded(dir: string, line: string): boolean {
-  try {
-    writeWhenChanged(UNGUARDED_FILES, join(dir, UNGUARDED_FILE), line)
-    return true
-  } catch {
-    return false
-  }
+  return writeLine(UNGUARDED_FILE, dir, line)
 }
 
 function writeContextHook(dir: string, token: string, registration: string, stable: string | null): void {
-  writeFileSync(join(dir, 'context.sh'), readFileSync(CONTEXT_SCRIPT), { mode: 0o700 })
-  writeFileSync(join(dir, 'guard.sh'), readFileSync(GUARD_SCRIPT), { mode: 0o700 })
-  writeFileSync(join(dir, 'kehikot', 'token'), token, { mode: 0o600 })
-  writeFileSync(join(dir, 'kehikot', 'origin'), served, { mode: 0o600 })
-  writeFileSync(join(dir, 'kehikot', 'registration'), registration, { mode: 0o600 })
-  /* Kehikot's stable address for this module (restarted.ts): asked first by the hooks, so a module that came back on another port is found through the host. */
-  if (stable) writeFileSync(join(dir, 'kehikot', 'stable'), stable, { mode: 0o600 })
-  else rmSync(join(dir, 'kehikot', 'stable'), { force: true })
+  installHook(CONTEXT_SCRIPT, GUARD_SCRIPT, served, dir, token, registration, stable)
 }
 
 /**
@@ -415,17 +233,7 @@ export function writeNotes(dir: string | null, text: string): void {
 export const NOTES_HEAD = '# Kehikot: where this conversation is'
 
 /** Remove a session's folder. Never throws. */
-export function removeKit(dir: string | null): void {
-  if (!dir) return
-  try {
-    rmSync(dir, { recursive: true, force: true })
-  } catch {
-    /* Gone already. */
-  }
-}
-
-/** How old a session folder with no process named in it must be before it is taken for left behind. */
-const UNCLAIMED = 60 * 60_000
+export { removeKit } from 'kehikot-agent-kit/record/skill-files'
 
 /**
  * Remove the session folders a process that stopped without ending its sessions left behind: those
@@ -433,33 +241,5 @@ const UNCLAIMED = 60 * 60_000
  * process's live folders are left alone. Returns how many went. Never throws.
  */
 export function sweepKits(base?: string): number {
-  const root = configDirOf(base)
-  let names: string[]
-  try {
-    names = readdirSync(root).filter((one) => one.startsWith('session-'))
-  } catch {
-    return 0
-  }
-  let gone = 0
-  for (const name of names) {
-    const dir = join(root, name)
-    let pid = NaN
-    try {
-      pid = Number(readFileSync(join(dir, 'kehikot', 'pid'), 'utf8').trim())
-    } catch {
-      /* None written. */
-    }
-    if (Number.isSafeInteger(pid) && pid > 1) {
-      if (alive(pid)) continue
-    } else {
-      try {
-        if (Date.now() - statSync(dir).mtimeMs < UNCLAIMED) continue
-      } catch {
-        continue
-      }
-    }
-    removeKit(dir)
-    gone += 1
-  }
-  return gone
+  return sweepSessionFolders(configDirOf(base), 'session-', removeKit, false, alive)
 }

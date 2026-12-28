@@ -44,7 +44,7 @@ function moduleOf(w: VibeWorld) {
     screen: headless, every: null, watchEvery: null, meterEvery: null,
   })
   let runs = make()
-  w.undo.push(() => runs.endAll())
+  w.after(() => runs.endAll())
   const start = async (epic: string) => {
     const session = w.conversation(epic)
     const place = { epic, parts: [], kehikko: { key: 'k1a2b3c4' } }

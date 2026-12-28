@@ -37,7 +37,7 @@ export interface Report {
 const STATES = new Set(['idle', 'working', 'done', 'error', 'blocked'])
 /** The most of a sequence kept across chunks: a report's message is capped at 2048 bytes before base64. */
 const MOST = 4096
-const START = '\u001b]7501;'
+import { StatusStream } from 'kehikot-agent-kit/serve/status-stream'
 
 /** One report's payload (`state=…:app=vibe:…`), or null when it is not one this module reads. */
 export function readReport(payload: string): Report | null {
@@ -60,40 +60,18 @@ export function readReport(payload: string): Report | null {
  * reports, in order. A sequence split across chunks is kept until it ends (at most `MOST`).
  */
 export class StatusReader {
-  private carry = ''
+  private readonly stream = new StatusStream(MOST)
 
   feed(chunk: string): { asked: boolean; reports: Report[] } {
-    let text = this.carry + chunk
-    this.carry = ''
     let asked = false
     const reports: Report[] = []
-    let from = 0
-    for (;;) {
-      const at = text.indexOf(START, from)
-      if (at < 0) {
-        /* A start cut at the end of the chunk: keep the tail that could begin one. */
-        const tail = text.slice(Math.max(from, text.length - START.length + 1))
-        const cut = [...Array(tail.length).keys()].map((i) => tail.slice(i)).find((one) => START.startsWith(one))
-        if (cut) this.carry = cut
-        break
-      }
-      const bodyAt = at + START.length
-      const st = text.indexOf('\u001b\\', bodyAt)
-      const bel = text.indexOf('\u0007', bodyAt)
-      const end = st < 0 ? bel : bel < 0 ? st : Math.min(st, bel)
-      if (end < 0) {
-        if (text.length - at <= MOST) this.carry = text.slice(at)
-        break
-      }
-      const body = text.slice(bodyAt, end)
+    for (const body of this.stream.feed(chunk)) {
       if (body === '?') asked = true
       else {
         const report = readReport(body)
         if (report) reports.push(report)
       }
-      from = end + (end === st ? 2 : 1)
     }
-    text = ''
     return { asked, reports }
   }
 }

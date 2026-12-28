@@ -1,5 +1,6 @@
+import { sessionAliases } from 'kehikot-agent-kit/serve/program-hooks'
 import { settledTop, type Lineage } from 'kehikot-agent-kit/serve/top'
-import { realpathSync } from 'node:fs'
+import { spellings } from 'kehikot-agent-kit/record/session-paths'
 import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { sessionsRoot } from './programDiscovery.ts'
@@ -142,17 +143,6 @@ export function firstPrompt(meta: Meta | null): string {
   return meta ? line(meta.preview, LABEL_CHARS) || line(meta.title, LABEL_CHARS) : ''
 }
 
-/** A folder as the program would name it: Vibe writes the path it resolved (`/tmp` is `/private/tmp`). */
-function spellings(path: string): Set<string> {
-  const out = new Set([path])
-  try {
-    out.add(realpathSync(path))
-  } catch {
-    /* Not there. */
-  }
-  return out
-}
-
 /** Every conversation folder under the unified root, by id. */
 async function sessionDirs(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
   const names = await readdir(unifiedRoot(env)).catch(() => [] as string[])
@@ -199,17 +189,7 @@ export function headOf(id: string, _held?: ReadonlyMap<string, Recorded>, _live?
  * this module and the session's environment know. A `/clear` is a new session id in the same
  * process, said the same way.
  */
-const LEARNED = new Map<string, string>()
-
-export function learnSession(opened: string, session: string): void {
-  if (!SESSION_ID.test(opened) || !SESSION_ID.test(session)) return
-  LEARNED.delete(opened)
-  LEARNED.set(opened, session)
-  while (LEARNED.size > 1024) LEARNED.delete(LEARNED.keys().next().value!)
-}
-
-/** The conversation a run's own id was said to be (`learnSession`), or null. */
-export const learnedSession = (opened: string): string | null => LEARNED.get(opened) ?? null
+export const { learnSession, learnedSession } = sessionAliases(SESSION_ID)
 
 /** A recorded conversation's parent: the session that spawned it, when its meta names one (`parent_session_id`, a subagent's). */
 const LINEAGE = async (_projectPath: string, id: string): Promise<Lineage | null> => {
@@ -230,5 +210,5 @@ export async function lineageOf(projectPath: string, id: string): Promise<Lineag
 
 /** The conversation `id` is, once there is a record of it: its top-level conversation (the kit's rule), never a sub-agent's. */
 export async function settled(projectPath: string, id: string): Promise<string | null> {
-  return settledTop(LEARNED.get(id) ?? id, (one) => lineageOf(projectPath, one))
+  return settledTop(learnedSession(id) ?? id, (one) => lineageOf(projectPath, one))
 }

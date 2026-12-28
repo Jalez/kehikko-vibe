@@ -31,6 +31,7 @@
  * prompt on the command line is held until then and sent once (`process_initial_prompt`). An argument that
  * starts with a dash and is no flag of its own is refused, and its commands are commands, as clap does.
  */
+import { terminalInput, progressDots, terminalReports } from './runtime.js'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
@@ -157,14 +158,7 @@ const lease = (id: string, on: boolean) => {
  * whether reports go out. Only a change is reported (`take_program_report` keeps the last one), and
  * the first draw reports `idle`. STANDIN_NOREPORTS=1: tab status turned off in the person's config.
  */
-const reports = process.stdout.isTTY === true && !process.env.STANDIN_NOREPORTS
-let reported = ''
-const report = (state: string) => {
-  const said = `\u001b]7501;state=${state}:app=vibe\u001b\\`
-  if (!reports || said === reported) return
-  reported = said
-  process.stdout.write(said)
-}
+const { report, last } = terminalReports('vibe', process.stdout.isTTY === true && !process.env.STANDIN_NOREPORTS, text => process.stdout.write(text))
 
 async function fire(type: string, more: Record<string, unknown> = {}, tool?: string): Promise<void> {
   const glob = (pattern: string, name: string) => new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i').test(name)
@@ -226,12 +220,8 @@ lease(session, true)
 /* Its first draw. */
 report('idle')
 
-let dots: ReturnType<typeof setInterval> | null = null
+const { start: workingDots, quiet } = progressDots(out)
 let asking = false
-const quiet = () => {
-  if (dots) clearInterval(dots)
-  dots = null
-}
 process.on('SIGHUP', () => {
   out('stand-in vibe: hung up\n')
   process.exit(0)
@@ -277,7 +267,7 @@ for await (const chunk of { [Symbol.asyncIterator]: () => typed }) {
       out('interrupted\n')
     } else if (said === '/work') {
       await turn(said, true)
-      dots = setInterval(() => out('.'), 1000)
+      workingDots()
     } else if (said === '/tool') {
       await turn(said, true)
       await fire('post_tool', { tool_name: 'file_system.read_file', tool_status: 'success' }, 'read_file')
@@ -308,7 +298,7 @@ for await (const chunk of { [Symbol.asyncIterator]: () => typed }) {
       out(`subagent ${name} done\n`)
     } else if (said === '/compact') {
       /* A compaction is generating: working, then back where it was. */
-      const was = reported.match(/state=([a-z:=]+):app/)?.[1] ?? 'idle'
+      const was = last().match(/state=([a-z:=]+):app/)?.[1] ?? 'idle'
       report('working')
       report(was)
       tokens = 3000
@@ -323,27 +313,8 @@ for await (const chunk of { [Symbol.asyncIterator]: () => typed }) {
       lease(session, true)
       const again = notesOf()
       out(`cleared${again ? `; notes: ${again.split('\n').find((one) => one.trim() && !one.startsWith('#'))?.slice(0, 120) ?? ''}` : ''}\n`)
-    } else if (said === '/help') {
-      /* A command of its own screen: no turn, so no change to report. */
-      out('help: the stand-in has no help\n')
-    } else if (said.startsWith('/mcp ')) {
-      const [, server, tool, ...args] = said.split(' ')
-      const url = doors.get(server ?? '')
-      if (!url) out(`no MCP server ${server}\n`)
-      else {
-        try {
-          const call = (body: unknown, id?: string) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(id ? { 'mcp-session-id': id } : {}) }, body: JSON.stringify(body) })
-          const init = await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stand-in vibe', version: '0' } } })
-          const sid = init.headers.get('mcp-session-id') ?? undefined
-          const answer = await call({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args.length ? JSON.parse(args.join(' ')) : {} } }, sid)
-          out(`mcp ${server} ${tool}: ${(await answer.text()).slice(0, 2000)}\n`)
-        } catch (error) {
-          out(`mcp ${server} ${tool} failed: ${error instanceof Error ? error.message : String(error)}\n`)
-        }
-      }
     } else {
-      await turn(said)
-      out(`you said: ${said}\n`)
+      await terminalInput(said, doors, 'stand-in vibe', out, turn)
     }
     out('> ')
   }

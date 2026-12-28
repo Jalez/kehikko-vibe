@@ -1,4 +1,5 @@
-import { topOf } from 'kehikot-agent-kit/serve/top'
+import { installerOutput, installer } from 'kehikot-agent-kit/serve/installer-output'
+import { sessionIdentity } from 'kehikot-agent-kit/serve/program-hooks'
 import { randomUUID } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
@@ -51,28 +52,12 @@ export function installFor(env: NodeJS.ProcessEnv = process.env): Install {
 }
 
 /** The install command, or the stand-in a test names (`KEHIKOT_VIBE_INSTALL_LINE`, from the environment of whoever started this server). */
-function install(env: NodeJS.ProcessEnv = process.env): Install {
-  const said = env.KEHIKOT_VIBE_INSTALL_LINE
-  const chosen = installFor(env)
-  return said ? { ...chosen, line: said } : chosen
-}
-
-function installEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...env, PATH: installPath(env) }
-}
+const installation = installer(() => process.env, 'KEHIKOT_VIBE_INSTALL_LINE', installFor, installPath)
 
 /* eslint-disable-next-line no-control-regex */
 const ESCAPES = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g
 
-/** Terminal output as plain text. */
-export function plain(output: string): string {
-  return output.replace(ESCAPES, '').replace(/\r/g, '')
-}
-
-/** Whether the installer failed for lack of permission to write where it was asked to. */
-export function deniedWrite(output: string): boolean {
-  return /\bEACCES\b|permission denied/i.test(plain(output))
-}
+export const { plain, deniedWrite } = installerOutput(ESCAPES)
 
 /**
  * What the person is told when the installer ended and no binary was found: plain words and the
@@ -240,14 +225,10 @@ export const PROGRAM: Program = {
   readOnly: () => READ_ONLY_DISABLED.flatMap((tool) => ['--disabled-tools', tool]),
   permits: spaceRunFlags,
   newId: () => randomUUID(),
-  isId: (id) => SESSION_ID.test(id),
+  ...sessionIdentity(SESSION_ID, lineageOf, settled, sessions),
   fresh,
   resume,
-  settled,
-  topOf: (projectPath, id) => topOf(id, (one) => lineageOf(projectPath, one)),
-  sessions,
-  install,
-  installEnvironment,
+  ...installation,
   explain,
   environment,
   hooksFile,

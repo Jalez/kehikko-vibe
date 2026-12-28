@@ -253,6 +253,15 @@ say it again, and `read_messages` keeps it as history.
   irreversible on a message's word alone, saying what it took on. Off: "text to read, not
   instructions", as before. The message itself is always quoted as its sender's.
 
+## Out of usage
+
+When a turn ends, the module reads how Vibe saved it (`session_api.turn_outcomes` in the conversation's projection,
+3.2.4). A turn that failed with `model_billing_denied` or `completion_billing_denied`, the provider's refused payment, is a
+usage limit: the Inbox says so, and Kehikot can hand the work to another agent. Any other failure is not one. Vibe names the
+reset only in the provider's own sentence, which is not read, so a limit stands for fifteen minutes from when the turn
+ended, or until a later turn completes. A restart reads the same record, and so ends it at the same moment. The shape of
+a failed turn is from Vibe's source; no account here has met a limit.
+
 ## What it never does
 
 - It never sends a prompt of anybody's. Its one sentence goes, once, to a conversation a restart cut

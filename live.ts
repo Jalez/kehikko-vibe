@@ -37,11 +37,13 @@ import { DECISION_EVENT, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TU
 
 import { emptyPrompt, type Prompt } from 'kehikot-agent-kit/page/input'
 import { Gauges } from './gauges.ts'
+import { UsageLimits } from 'kehikot-agent-kit/run/usage-limits'
+import { OUTCOME_READS, limitWords } from './usage.ts'
 import { contextOf, type Context } from './meter.ts'
 import { placeKey } from './place.ts'
 import { placeSpace, type SpaceStep } from './spaces.ts'
 import { cutOffs, cutOffWords, lastPrompt, midTurn } from './cutoff.ts'
-import { LABEL_CHARS, PROGRAM, TELLS, folderOfRecord, headOf, home, learnSession, learnedSession, recordFile, type Active, type ActiveStatus, type HookGroup, type Program, type Running, type State } from './program.ts'
+import { LABEL_CHARS, PROGRAM, TELLS, describe, folderOfRecord, headOf, home, learnSession, learnedSession, recordFile, type Active, type ActiveStatus, type HookGroup, type Program, type Running, type State } from './program.ts'
 import { PLACE_TOKEN, recordedFolder, assign, attach, born, readsOnly, startedForSpace, byToken, follow, homeOf, isDetached, isPlaceless, placeAt, markSession, markSessions, note, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, tokenFor, type NamedPlace, type PlaceEntry, type Places } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { GUARD_TIMEOUT, contextScriptIn, guardScriptIn, removeKit, sessionKit, sweepKits, writeHooks, writeNotes, writeUnguarded } from './skills.ts'
@@ -1155,6 +1157,18 @@ export class Runs {
   private readonly feeding = new Map<string, number>()
   /** The Inbox lines the projects' records hold besides the sessions' states (`recordRows`), by project. */
   private readonly extras = new Map<string, ActivityRow[]>()
+  /** The conversations out of usage, and until when (usage.ts, the kit's `UsageLimits`). Vibe's own record keeps it. */
+  private readonly limits = new UsageLimits({
+    now: () => this.now(),
+    changed: () => this.changed(),
+    place: (projectPath, id) => {
+      const read = readPlaces(projectPath)
+      return read.ok ? rowPlace(placeEntryFor(read.value, id)) : undefined
+    },
+    says: limitWords,
+  })
+  /** The projects whose conversations' records were read for a limit met before this process (`rows` in `watchPort`). */
+  private readonly outcomesRead = new Set<string>()
   /**
    * Where each token this process gave out was started — the place a session's hooks speak from
    * (context.ts) before its run exists, and after: a background conversation's is also kept in its
@@ -1370,6 +1384,11 @@ export class Runs {
       idsOf: (places) => recordedIds(places),
       rows: (places, projectPath, now) => {
         this.learnTitles(places, projectPath)
+        /* Out of usage before a restart of this module: once a project, then each turn's end says it. */
+        if (!this.outcomesRead.has(projectPath)) {
+          this.outcomesRead.add(projectPath)
+          for (const [id, entry] of Object.entries(places.sessions)) if (!entry.ignored && placeEntryFor(places, id)) void this.readOutcome(projectPath, id)
+        }
         return recordRows(places, projectPath, now, this.programTitles)
       },
       transcript: (projectPath, id) => recordFile(projectPath, id),
@@ -2812,6 +2831,8 @@ export class Runs {
       run.reminder.ended(this.now(), run.turnEnd.event === STALLED_EVENT)
       this.recordTurn(run, run.turnEnd)
       this.changed()
+      /* With its status reports turned off, this hook alone says a turn ended. */
+      void this.turnOver(run)
     }
     /* Which conversation the hook was in: a new one's id, which Vibe chose (`learnSession`), or
        another one in the same process (`/clear`, `/resume` typed in it). */
@@ -2822,6 +2843,23 @@ export class Runs {
       }
     }
     return true
+  }
+
+  /** Whether a conversation's newest turn met its usage limit, as Vibe's record says (usage.ts). An older one read again changes nothing. */
+  private async readOutcome(projectPath: string, id: string): Promise<void> {
+    const file = await recordFile(projectPath, id)
+    const said = file ? (await describe(file))?.meta?.outcome : null
+    if (said && said.at <= this.now()) this.limits[said.out ? 'met' : 'clear'](projectPath, id, said.at, null)
+  }
+
+  /** A turn ended: its outcome is read now and again shortly, as Vibe may save it a moment after it says so. */
+  private async turnOver(run: Run): Promise<void> {
+    for (const wait of OUTCOME_READS) {
+      if (wait) await new Promise<void>((done) => void setTimeout(done, wait).unref?.())
+      if (!run.settled) await this.settle(run).catch(() => {})
+      if (run.switchedTo) return
+      if (run.settled) await this.readOutcome(run.projectPath, run.settled)
+    }
   }
 
   /**
@@ -2847,6 +2885,7 @@ export class Runs {
         this.changed()
       }
     }
+    if (report.state !== 'working' && report.state !== 'blocked' && hadTurn(run)) void this.turnOver(run)
     if (report.state === 'idle') {
       if (run.state === 'working' || run.state === 'needs-you') this.become(run, 'finished')
       return
@@ -3017,7 +3056,7 @@ export class Runs {
     // A disconnected process can still be working. Its activity belongs to
     // the conversation alone, even when a viewer still holds its old place.
     const records = new Map<string, ReturnType<typeof readPlaces>>()
-    return rows.map((row) => {
+    const placed = rows.map((row) => {
       if (!row.place) return row
       if (!row.project) return { ...row, place: undefined }
       const read = records.get(row.project) ?? readPlaces(row.project)
@@ -3027,7 +3066,7 @@ export class Runs {
       return { ...row, place: place ? rowPlace(place) : undefined }
     })
       .filter((row) => !this.outlived(row))
-      .slice(0, ACTIVITY_ITEMS)
+    return this.limits.list(placed, project ?? undefined)
   }
 
   /**
@@ -3392,6 +3431,7 @@ export class Runs {
   /** End everything: this process is stopping, and nothing it started may outlive it. */
   endAll(): void {
     this.toolCalls?.stop()
+    this.limits.end()
     for (const run of this.runs.values()) {
       kill(run.pty)
       /* This process is going: the session's folder goes now, not when the pty says it exited. */

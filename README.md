@@ -26,6 +26,10 @@ framing it: a session belongs to a project, and only a host says which.
   (`vibe --resume <id>`), or a new one. The conversation chooser lists this kehikko's conversations; Vibe's own
   `/resume` and `/clear` work in it, and the record follows (the session's hooks name the
   conversation it is on).
+- **After a restart**, the space reopens its attached conversation by ID. If it cannot
+  be restored, retry or disconnect the stale attachment from the space. This keeps
+  the conversation history in Vibe. If several conversations are attached,
+  choose which to keep before opening the terminal.
 - **One conversation chooser**, as in the Codex module: the View menu holds one chooser labelled with the
   conversation on screen ("Conversation: Fix login bug"), with this kehikko's own and the other
   conversations here under their headings, each with what it is doing in words and when it was last

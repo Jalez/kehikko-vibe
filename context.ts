@@ -1,33 +1,19 @@
+import { fileConversation, retryFiling, type EditFiles, type GuardCache, named as namedPlace, notesPlace } from 'kehikot-agent-kit/record/context-place'
 import { checkPosting, type Posting, type PostingAsked } from 'kehikot-agent-kit/serve/posting'
 import { spaceOf } from 'kehikot-agent-kit/page/place'
 import { subSpacesNote } from 'kehikot-agent-kit/serve/sub-spaces'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkToolCall, checkoutOf } from 'kehikot-module-protocol/serve'
-import { CLI_TOOLS, doorCarriesPlace, guardSays, toolReading, sessionNotes, subagentNotes, type NotesPlace, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
+import { CLI_TOOLS, doorCarriesPlace, guardSays, toolReading, sessionNotes, subagentNotes, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
 import { placeKey } from './place.ts'
 import { folderOf, postingPort } from './posting.ts'
 import { BOOT, restartedSince } from './restarted.ts'
 import { restartNote, unguardedSaid } from './workQueue.ts'
 import { heldSkills, kitSkills, skillsText, writeNotes } from './skills.ts'
-import { PLACE_TOKEN, born, byToken, homeOf, isPlaceless, placeAt, projectRoot, readPlaces, readSettings, type NamedPlace, type Places } from './record.ts'
+import { PLACE_TOKEN, born, byToken, homeOf, isPlaceless, placeAt, projectRoot, readPlaces, readSettings, type NamedPlace } from './record.ts'
 import { type ContextNeeds, FILE_TRIES, FILE_EVERY, type Started, SELF, writeTold, type HookAnswer, EVENTS, readTold, type Said, SAID_CHANGES } from './contextHistory.ts'
 export { type Started, type ContextNeeds, type ContextEvent, type HookAnswer, type Told, type Said, SELF, RESEARCH_LINE, readTold, boardToldOf, toldWords } from './contextHistory.ts'
-
-/** A place filed under a key, with the names the record and the place it was started at know it by. */
-function named(key: string, places: Places, started: NamedPlace): NamedPlace | null {
-  const read = placeAt(places, key)
-  /* The kehikko it was started on, when the record has none beside the space's key yet. */
-  const place = read && read.kehikko === null && placeKey(started) === key ? { ...read, kehikko: started.kehikko } : read
-  if (!place) return null
-  const entry = Object.hasOwn(places.places, key) ? places.places[key] : undefined
-  const same = placeKey(started) === key
-  return {
-    ...place,
-    ...(entry?.kehikko?.name || (same && started.kehikkoName) ? { kehikkoName: entry?.kehikko?.name || started.kehikkoName } : {}),
-    ...(same && started.partNames ? { partNames: started.partNames } : {}),
-  }
-}
 
 /**
  * File a conversation this module started under the place it was started at, when the record
@@ -35,54 +21,19 @@ function named(key: string, places: Places, started: NamedPlace): NamedPlace | n
  * filed now, or a sub-agent's thread whose conversation is filed already.
  */
 export async function autoFile(projectPath: string, place: NamedPlace, said: string, token: string, needs: ContextNeeds): Promise<boolean> {
-  const read = readPlaces(projectPath)
-  if (!read.ok || leftAlone(read.value, said)) return false
-  /* What it settles as: a sub-agent's thread (a hook run inside it) is the conversation that spawned it. */
-  const session = await needs.program.settled(projectPath, said, 0)
-  if (!session || needs.current?.() === false) return false
-  /* A sub-agent's thread whose conversation is filed already, or kept out: nothing is left to file, nor to wait for. */
-  if (session !== said && leftAlone(read.value, session)) return true
-  /* One token, one conversation: a conversation cleared into a new one in the same process is filed without it. */
-  const free = !byToken(read.value, token)
-  const before = ownOfKey(read.value, placeKey(place))
-  /* A task started with no place is listed where it opened and nothing more (Jalez/kehikko#827). */
-  const written = born(projectPath, place, session, free ? token : null, needs.startedOf(token)?.placeless ? { placeless: true } : {})
-  if (!written.ok) {
-    needs.log(`vibe: ${session} could not be filed under the place it was started at — ${written.error}`)
-    return false
-  }
-  needs.log(`vibe: ${session} filed under the place it was started at${before ? '' : ', as its kehikko’s own (it had none)'} — no /kehikot-here needed`)
-  needs.told(projectPath, { key: placeKey(place), session })
-  return true
+  return fileConversation({
+    projectPath, place, said, token, read: readPlaces(projectPath), needs, byToken, placeKey, born, homeOf, isPlaceless,
+    settled: () => needs.program.settled(projectPath, said, 0),
+    current: () => needs.current?.() !== false,
+    placeless: () => needs.startedOf(token)?.placeless === true, prefix: 'vibe', command: '/kehikot-here',
+  })
 }
-
-/** A place as the notes say it: the folder, the space (or, from an older host, the epic and parts by id and name), the kehikko by key and name. */
-function notesPlace(projectPath: string, place: NamedPlace): NotesPlace {
-  const kehikko = place.kehikko ? ('key' in place.kehikko ? place.kehikko.key : String(place.kehikko.id)) : null
-  return {
-    project: projectPath,
-    epic: place.epic,
-    parts: place.parts.map((id, i) => ({ id, ...(place.partNames?.[i] ? { name: place.partNames[i] } : {}) })),
-    kehikko: kehikko ? { key: kehikko, ...(place.kehikkoName ? { name: place.kehikkoName } : {}) } : null,
-    ...(place.space?.length ? { space: place.space.map((step) => ({ ...step })) } : {}),
-  }
-}
-
-/** Filed already, or kept out of filing by a person: never filed by itself. */
-function leftAlone(places: Places, id: string): boolean {
-  const entry = Object.hasOwn(places.sessions, id) ? places.sessions[id] : undefined
-  return Boolean(homeOf(places, id) || entry?.ignored || entry?.detached || isPlaceless(places, id))
-}
-
-const ownOfKey = (places: Places, key: string): string | null => (Object.hasOwn(places.places, key) ? (places.places[key]?.own ?? places.places[key]?.current ?? null) : null)
 
 /** File it now, or a moment later while Vibe writes its record of the prompt just sent. */
 async function fileSoon(projectPath: string, place: NamedPlace, session: string, token: string, needs: ContextNeeds, left = FILE_TRIES): Promise<void> {
   if (needs.current?.() === false || await autoFile(projectPath, place, session, token, needs)) return
-  const read = readPlaces(projectPath)
-  const entry = read.ok && Object.hasOwn(read.value.sessions, session) ? read.value.sessions[session] : undefined
-  if (left <= 1 || !needs.later || (read.ok && homeOf(read.value, session)) || entry?.ignored || entry?.detached) return
-  needs.later(() => void fileSoon(projectPath, place, session, token, needs, left - 1).catch(() => {}), FILE_EVERY)
+  retryFiling(readPlaces(projectPath), session, left, needs, homeOf,
+    () => fileSoon(projectPath, place, session, token, needs, left - 1), FILE_EVERY)
 }
 
 /** Where a conversation belongs now: the record's say, else where it was started (it is filed there once it is a conversation). Null place: nowhere. */
@@ -91,7 +42,7 @@ function whereNow(projectPath: string, started: Started, session: string | null)
   const places = read.ok ? read.value : null
   const home = places && session ? homeOf(places, session) : null
   const entry = places && session && Object.hasOwn(places.sessions, session) ? places.sessions[session] : undefined
-  const place = home && places ? named(home, places, started.place) : entry?.detached || entry?.ignored ? null : started.place
+  const place = home && places ? namedPlace(home, places, started.place, placeAt, placeKey) : entry?.detached || entry?.ignored ? null : started.place
   const kehikko = place?.kehikko && 'key' in place.kehikko ? place.kehikko.key : null
   return { place, kehikko }
 }
@@ -248,10 +199,7 @@ export const CLI = 'vibe'
 export const GUARD_MATCH = `re:${[...Object.keys(CLI_TOOLS[CLI]), GUARD_TOOLS.spawn].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}`
 
 /** What the answer reads of this computer: the home folder for `~/` patterns, and which kind of git checkout a file is in (`checkoutOf`). */
-export interface EditFiles {
-  home: string | null
-  checkoutOf(path: string): 'main' | 'linked' | null
-}
+export type { EditFiles } from 'kehikot-agent-kit/record/context-place'
 
 export const EDIT_FILES: EditFiles = {
   home: homedir(), // kehikot-storage: allow read-only: the home folder an edit guard's ~/ patterns name
@@ -345,11 +293,7 @@ export function unguardedHook(queue: WorkQueue | null): string {
 /** A command that may post was checked and runs as written. The session's hook lets such a command run on nothing less: not on an empty answer, not on none. */
 export const CLEAR = { clear: true } as const
 
-export interface GuardNeeds extends Pick<ContextNeeds, 'program' | 'startedOf' | 'host' | 'kitOf'>, Partial<Pick<ContextNeeds, 'toldFile'>> {
-  /** The guards kept for a token's session, and when; null when none are kept. */
-  keptGuards(token: string): { at: number; guards: PlacedGuard[] } | null
-  keepGuards(token: string, guards: PlacedGuard[]): void
-  now?(): number
+export interface GuardNeeds extends Pick<ContextNeeds, 'program' | 'startedOf' | 'host' | 'kitOf'>, Partial<Pick<ContextNeeds, 'toldFile'>>, GuardCache {
   /** Whether a command posts a text that names another project of the person's (the kit's `checkPosting`). */
   posting?(command: string, cwd: string | null, vars: PostingAsked['vars']): Promise<Posting>
 }

@@ -1,5 +1,6 @@
 /* The shared test preload (protocol 2.104.0): the running app's environment never reaches a test. */
 import 'kehikot-module-protocol/testing/setup'
+import { isolatedMachine, isolatedHome } from 'kehikot-agent-kit/behaviour/module-checks'
 
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,23 +17,7 @@ import { join } from 'node:path'
  * wants a `vibe` puts the stand-in (`test/stand-in/vibe`) on its PATH.
  */
 const SCRATCH = mkdtempSync(join(tmpdir(), 'kehikko-vibe-test-'))
-const HOME = join(SCRATCH, 'home')
-const CONFIG = join(SCRATCH, 'vibe-home')
-mkdirSync(HOME, { recursive: true })
-mkdirSync(CONFIG, { recursive: true })
-process.env.HOME = HOME
-process.env.VIBE_HOME = CONFIG
+isolatedHome(SCRATCH, process.env, join, mkdirSync, 'VIBE_HOME', 'vibe-home')
 /* The Bun these tests run on, for the stand-in `vibe` (test/stand-in/vibe runs vibe.ts with it). */
-process.env.KEHIKOT_TEST_BUN = process.execPath
-process.env.KEHIKOT_MODULES_DIR = join(SCRATCH, 'modules')
-process.env.PATH = '/usr/bin:/bin'
-/* The places outside the home folder (Homebrew's prefixes) are looked for under an empty folder of the test's own: a Mac with this agent installed there finds nothing. */
-const MACHINE = join(SCRATCH, 'machine')
-mkdirSync(MACHINE, { recursive: true })
-process.env.KEHIKOT_VIBE_ROOT = MACHINE
-/* No host: a test that wants one stands one in. Port 9 refuses at once. */
-process.env.KEHIKOT_ORIGINS = 'http://127.0.0.1:9'
-/* Neither this machine's Homebrew nor its npm is looked for, or run. */
+isolatedMachine(SCRATCH, process.env, join, mkdirSync, 'KEHIKOT_VIBE', process.execPath)
 process.env.KEHIKOT_VIBE_TOOL_DIRS = ''
-delete process.env.KEHIKOT_VIBE_INSTALL_LINE
-delete process.env.KEHIKOT_VIBE_QUIET_MS

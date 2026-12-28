@@ -1,9 +1,11 @@
+import { RunDecisions } from 'kehikot-agent-kit/run/run-decisions'
+import { deliveryOf as sharedDelivery } from 'kehikot-agent-kit/serve/delivery'
 import { reserveStart, releaseStart } from 'kehikot-agent-kit/record/attachment'
 import { change as changeAttachment } from './recordStorage.ts'
 import { ambiguousHome, attachedIds, SessionStarts, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
 import { decisionItem, type DecisionRecord } from 'kehikot-agent-kit/run/decisions'
 import type { AgentMessage } from 'kehikot-module-protocol'
-import { ChatCommands, chatDecision, inboxDecisions, decisionRows, decisionPriority } from './decisions.ts'
+import { ChatCommands, inboxDecisions, decisionRows, decisionPriority } from './decisions.ts'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { open as openFile, stat } from 'node:fs/promises'
@@ -13,13 +15,13 @@ import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 
 import { WAITING, saidName } from './names.ts'
-import { serveSockets } from 'kehikot-agent-kit/serve/sockets'
+import { hold as holdSocket, serveSockets } from 'kehikot-agent-kit/serve/sockets'
 import { CLOSED_ORPHANED, ORPHANED, type Top } from 'kehikot-agent-kit/serve/top'
 import type { PostingAsked } from 'kehikot-agent-kit/serve/posting'
 import { inFolders, resumeFolder, startFolder } from 'kehikot-agent-kit/serve/folder'
 import { FactsPush } from 'kehikot-agent-kit/serve/facts-push'
 import { liveState } from 'kehikot-agent-kit/serve/live'
-import { QuestionWakes, answersQuestion } from 'kehikot-agent-kit/serve/answer-wake'
+import { QuestionWakes } from 'kehikot-agent-kit/serve/answer-wake'
 import { hadTurn } from 'kehikot-agent-kit/record/restart'
 import { spaceOf } from 'kehikot-agent-kit/page/place'
 import { activityPlace, needsYouDetail } from 'kehikot-agent-kit/serve/needs-you'
@@ -28,9 +30,9 @@ import { checkFolder } from './runFolder.ts'
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
 import { restartOf, resumeLine } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
-import { workFactsOf, askHost, hostPlace as placeFromHost, messageDelivery, mintTicket, pasted, sameTicket, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, startingHost, type ToolReporter } from 'kehikot-module-protocol/serve'
-import type { Held as RestartEnds, DeliveryState, DoorPlace, MessageReadResult, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
-import { DECISION_EVENT, wakeMessages, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, TURN_REMINDER, toldReply, turnEnd, turnQuestion, turnReminder, type TurnEnd, type TurnKind, type TurnReminder } from 'kehikot-module-protocol'
+import { workFactsOf, askHost, hostPlace as placeFromHost, mintTicket, pasted, sameTicket, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, startingHost, type ToolReporter } from 'kehikot-module-protocol/serve'
+import type { Held as RestartEnds, DeliveryState, DoorPlace, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
+import { DECISION_EVENT, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, TURN_REMINDER, toldReply, turnEnd, turnQuestion, turnReminder, type TurnEnd, type TurnKind, type TurnReminder } from 'kehikot-module-protocol'
 
 import { emptyPrompt, type Prompt } from 'kehikot-agent-kit/page/input'
 import { Gauges } from './gauges.ts'
@@ -56,7 +58,7 @@ import { stepRecorder } from 'kehikot-agent-kit/record/turns'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
-import { fenced, sayable } from 'kehikot-agent-kit/run/fence'
+import { fenced } from 'kehikot-agent-kit/run/fence'
 export { type Fenced, fenced, sayable } from 'kehikot-agent-kit/run/fence'
 import { size, readPlace, placeOf } from 'kehikot-agent-kit/run/place'
 import { Watch, type Stated, type Unviewed, type WatchPort } from 'kehikot-agent-kit/run/watch'
@@ -194,8 +196,6 @@ type WorkFacts = NonNullable<SessionFacts['work']>[number]
 
 export const TICKET = mintTicket()
 
-/** How long a connection may stay silent before it has proved itself. */
-const MUST_SPEAK_WITHIN = 5_000
 /** What the program is told it is running in. */
 const TERM = 'xterm-256color'
 /** How much of what scrolled past a returning viewer is given back. */
@@ -1090,6 +1090,7 @@ export interface RunsOptions {
 const TITLE_AGAIN = 60_000
 
 export class Runs {
+  readonly durable = false as const
   readonly runs = new Map<string, Run>()
   /** What adds a step's conversation's turns to the step's record (the agent kit's `stepRecorder`); null for none. */
   private readonly recorder: TurnRecorder | null
@@ -2607,7 +2608,7 @@ export class Runs {
       note(run.projectPath, run.settled, { label, lastActive: known?.lastActive })
     }
     /* Asked before the record held it. */
-    this.fileQuestions(run)
+    this.questions.fileQuestions(run)
     if (label && label !== run.label) {
       run.label = label
       for (const viewer of run.viewers) viewer.say({ label, session: run.settled })
@@ -2766,7 +2767,7 @@ export class Runs {
       return endReply(kind, this.shownIn(run.projectPath) ? 'now' : 'kept')
     }
     const end = turnEnd({ told: { kind, label: words, choices }, waking: 0 })
-    const question = this.askDecision(run, end)
+    const question = this.questions.askDecision(run, end)
     return decisionReply(words, this.decisionStands(run.projectPath, id, question), this.answerWay(token, run.projectPath, id))
   }
 
@@ -2850,7 +2851,7 @@ export class Runs {
     if (event === 'Stop') {
       const told = run.told && (TURN_KINDS as readonly string[]).includes(run.told.event) ? { kind: run.told.event as TurnKind, label: run.told.label, choices: run.told.choices } : null
       run.turnEnd = turnEnd({ told, waking: null, folder: run.cwd || run.projectPath })
-      if (run.turnEnd.event === DECISION_EVENT) this.askDecision(run, run.turnEnd)
+      if (run.turnEnd.event === DECISION_EVENT) this.questions.askDecision(run, run.turnEnd)
       run.told = null
       run.reminder.ended(this.now(), run.turnEnd.event === STALLED_EVENT)
       this.recordTurn(run, run.turnEnd)
@@ -3123,7 +3124,7 @@ export class Runs {
     const command = session && !run.switchedTo && !run.ended && !run.holding && run.status === 'idle' && run.state !== 'needs-you'
       ? this.commands.input(run, session, data) : null
     this.viewed.type(run, data)
-    if (session && command) this.resolve(run.projectPath, session, entry => !!chatDecision(entry, command, this.now()))
+    if (session && command) this.questions.command(run.projectPath, session, command)
   }
 
   private resolve(project: string, session: string, edit: (entry: DecisionRecord) => boolean): void {
@@ -3142,31 +3143,23 @@ export class Runs {
     }
   }
 
+  private readonly questions = new RunDecisions({
+    module: ID,
+    now: () => this.now(),
+    changed: () => this.changed(),
+    owner: token => {
+      const project = this.decisionProject(token)
+      if (!project) return
+      const read = readPlaces(project)
+      const hit = read.ok && byToken(read.value, token)
+      if (hit) return { project, session: hit.id }
+    },
+    resolve: (project, session, edit) => this.resolve(project, session, edit),
+    keepDecision: (project, session, question) => this.keepDecision(project, session, question),
+  })
+
   received(token: string, messages: readonly AgentMessage[]): void {
-    if (!messages.some(one => one.from.person && one.answerItem)) return
-    const project = this.decisionProject(token)
-    if (!project) return
-    const read = readPlaces(project)
-    const hit = read.ok && byToken(read.value, token)
-    if (hit) this.resolve(project, hit.id, entry => inboxDecisions(entry, hit.id, messages, this.now()))
-  }
-
-  private askDecision(run: Run, end: TurnEnd): string {
-    run.decision = { ...end, at: this.now(), id: crypto.randomUUID() }
-    if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
-    else {
-      run.unfiled ??= []
-      run.unfiled.push(run.decision)
-      this.changed()
-    }
-    return run.decision.id
-  }
-
-  private fileQuestions(run: Run): void {
-    if (!run.settled || !run.unfiled) return
-    const questions = run.unfiled
-    delete run.unfiled
-    for (const question of questions) this.keepDecision(run.projectPath, run.settled, question)
+    this.questions.received(token, messages)
   }
 
   /** Keep a conversation's question in its record (the kit's `keepDecision`). */
@@ -3496,16 +3489,7 @@ export function keptProjects(runs: Pick<Runs, 'know'>, options: Partial<Omit<Kno
  * safety. `sessions` is the runs' own list; the conformance test hands it one session to watch the loop idle.
  */
 export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, sessions: () => DeliverySession[] = () => runs.deliverySessions(), ask: typeof askHost = askHost) {
-  /* What the protocol's delivery keeps of a peek (2.163.0, `messages.peek`: every session due in one question), except for a conversation listed only for its question (`answersOnly`): what wakes
-     that one is a word to it alone — the person's, or another conversation's once per question (#694, `answersQuestion`);
-     never a module's notice. */
-  const filter = (token: string, data: MessageReadResult): MessageReadResult => {
-    if (!runs.answersOnly.has(token)) return data
-    const once = runs.wakes.mayWakeFor(token)
-    const messages = wakeMessages(data).filter((one) => answersQuestion(one, once))
-    return { ...data, messages, unread: messages.length }
-  }
-  return messageDelivery({ module: 'kehikot.vibe', queues: false, sessions, filter, asker: ask, type: (key, text, messages) => runs.deliver(key, text, messages), resume: (key, text, messages) => runs.resumeFor(key, text, messages), log })
+  return sharedDelivery(ID, runs, log, sessions, ask)
 }
 
 export function theRuns(log: (line: string) => void = () => {}): Runs {
@@ -3644,105 +3628,14 @@ export function sessionSockets(port: () => number, log: (line: string) => void):
  * text. A program cannot print its way into the second.
  */
 function hold(ws: Connection, runs: Runs, log: (line: string) => void): Held {
-  let run: Run | null = null
-  let admitted = false
-  /* What arrives between admission and the run existing: the page sends its
-     first resize a millisecond behind the opening frame. Read as a second
-     opening frame it would be refused in the words for a wrong ticket — the
-     race Terminal had and fixed. */
-  const early: string[] = []
-
-  const shut = (code: number, reason: string) => {
-    try {
-      ws.close(code, sayable(reason))
-    } catch {
-      try {
-        ws.terminate()
-      } catch {
-        /* Gone. */
-      }
-    }
-  }
-
-  const viewer: Viewer = {
-    output: (data) => {
-      if (ws.open()) ws.sendBytes(Buffer.from(data, 'utf8'))
-    },
-    say: (message) => {
-      if (ws.open()) ws.sendText(JSON.stringify(message))
-    },
-    close: shut,
-  }
-
-  const silent = setTimeout(() => {
-    if (!admitted) shut(CLOSED.silent, 'nothing was said')
-  }, MUST_SPEAK_WITHIN)
-
-  const heard = (text: string) => {
-    if (!admitted) {
-      clearTimeout(silent)
-      const said = opening(text)
-      if (typeof said === 'string') {
-        log(`vibe: ${said}`)
-        shut(CLOSED.refused, said)
-        return
-      }
-      admitted = true
-      void (said.what === 'install' ? runs.install(said, viewer) : runs.open(said, viewer))
-        .then((opened) => {
-          if ('code' in opened) return shut(opened.code, opened.why)
-          /* The socket ended while the run was starting. The run is not ended
-             with it: it belongs to this process, and the page that comes back
-             finds it. */
-          if (!ws.open()) return runs.detach(opened, viewer)
-          run = opened
-          for (const waiting of early.splice(0)) heard(waiting)
-        })
-        .catch((error: unknown) => {
-          log(`vibe: ${error instanceof Error ? error.message : String(error)}`)
-          shut(CLOSED.failed, 'that could not be opened')
-        })
-      return
-    }
-
-    if (!run) {
-      if (early.length < 64) early.push(text)
-      return
-    }
-
-    return handleFrame(text, runs, run, viewer)
-  }
-
-  const gone = () => {
-    clearTimeout(silent)
-    /* The viewer leaves. The run stays. */
-    if (run) runs.detach(run, viewer)
-  }
-  return { heard, gone }
-}
-
-function handleFrame(text: string, runs: Runs, run: Run, viewer: Viewer) {
-  /* Every frame after the first is an envelope: `d` is what the emulator
-     sent (typing, and its own replies), `r` a resize, `w` whether the view
-     is the one on screen, `c` a person's press of Compact or Clear (one of
-     two words, typed only when the session is at its prompt), and anything
-     else is dropped rather than typed into somebody's session. */
-  let said: unknown
-  try {
-    said = JSON.parse(text)
-  } catch {
-    return
-  }
-  if (typeof said !== 'object' || said === null) return
-  const frame = said as Record<string, unknown>
-  if (typeof frame.d === 'string') return runs.type(run, frame.d)
-  if (typeof frame.w === 'boolean') return runs.look(run, viewer, frame.w)
-  if (frame.c === 'compact' || frame.c === 'clear') {
-    const done = runs.command(run, frame.c)
-    return viewer.say({ commanded: { which: frame.c, ok: done === true, ...(done === true ? {} : { why: done }) } })
-  }
-  if (typeof frame.r === 'object' && frame.r !== null) {
-    const asked = frame.r as { cols?: unknown; rows?: unknown }
-    runs.resize(run, size(asked.cols, 20, 500, 80), size(asked.rows, 5, 200, 24))
-  }
+  return holdSocket<Run, Opening>(ws, {
+    name: 'vibe',
+    opening,
+    open: (said, viewer) => said.what === 'install' ? runs.install(said, viewer) : runs.open(said, viewer),
+    detach: runs.detach.bind(runs),
+    type: runs.type.bind(runs),
+    look: runs.look.bind(runs),
+    command: runs.command.bind(runs),
+    resize: runs.resize.bind(runs),
+  }, log)
 }

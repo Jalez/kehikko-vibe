@@ -51,17 +51,18 @@ const resumed = resumeSession(theRuns, ms => Bun.sleep(ms), async (live, project
 /** A request from the host to `start`, through this module's real door. */
 const startThroughTheDoor = taskDoor(START_PATH, (request, url) => serviceDoor()(request, { url } as never))
 
+const vibeProvider = {
+  ...fixtureModule.conformance,
+  start: startThroughTheDoor, resume: resumed, heldToReading,
+  reportWithinMs: 30_000,
+}
 
 /**
  * The shared conformance's steps (`agent-conformance.feature`, protocol 2.200.0), with the options this module's
  * conformance test passed `expectAgentConformance`. Nothing is made until the first scenario needs it.
  */
 export const conformanceSteps = agentConformanceSteps(async () => {
-  const { tasks, ...options } = fixture.options({
-    ...fixtureModule.conformance,
-    start: startThroughTheDoor, resume: resumed, heldToReading,
-    reportWithinMs: 30_000,
-  })
+  const { tasks, ...options } = fixture.options(vibeProvider)
   return { ...options, tasks }
 })
 

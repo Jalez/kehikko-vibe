@@ -11,6 +11,7 @@ import { conformanceHooks, conformanceSteps } from './conformance.ts'
 import { connectionSteps, ProgramWorld, programSteps } from './program-steps.ts'
 import { securitySteps } from './security-steps.ts'
 import { SecurityWorld } from './security-world.ts'
+import { usageSteps } from './usage-steps.ts'
 import { VibeWorld } from './world.ts'
 
 /**
@@ -30,7 +31,7 @@ const features = readdirSync(import.meta.dir)
 
 /* Three worlds, one binding: every sentence of every feature has one definition, of whichever world plays it. */
 type World = VibeWorld | SecurityWorld | ProgramWorld
-const steps = [...decisionSteps, ...placesSteps<VibeWorld>(), ...defineSteps<VibeWorld>((define) => {
+const steps = [...decisionSteps, ...usageSteps, ...placesSteps<VibeWorld>(), ...defineSteps<VibeWorld>((define) => {
   define('the person replaces the owner of {string} beside a multi-space history', (w, space) => w.scopedReplacement(String(space)))
   define('an old window tries to disconnect the moved chat from {string}', (w, space) => w.staleDetach(String(space)))
   define('the terminal switches from {string} to {string} without a handoff', (w, from, to) => w.switchOnly(String(from), String(to)))

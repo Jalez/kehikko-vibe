@@ -4,6 +4,7 @@ import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { sessionsRoot } from './programDiscovery.ts'
 import { type Recorded } from './programTypes.ts'
+import { outcomeOf, type Outcome } from './usage.ts'
 
 /* ------------------------------------------------------------------------ *
  * Its records: <save_dir>/unified/<id>/CURRENT → generations/<g>/projection-state.json
@@ -64,6 +65,8 @@ export interface Meta {
   model: string | null
   /** `context_usage`: what was in the window at the last request. */
   context: { input: number; cached: number; output: number; total: number } | null
+  /** What its newest telling turn says of usage (usage.ts). */
+  outcome: Outcome | null
 }
 
 /** The public session out of a projection state (`snapshot.session`), or null for anything else. */
@@ -84,6 +87,7 @@ export function metaOf(projection: unknown): Meta | null {
     updatedAt: count(s.updated_at),
     model: typeof s.model === 'string' && s.model.trim() ? s.model.trim().slice(0, 80) : null,
     context: usage && total > 0 ? { input: count(usage.input_tokens) ?? 0, cached: count(usage.cached_input_tokens) ?? 0, output: count(usage.output_tokens) ?? 0, total } : null,
+    outcome: outcomeOf(projection),
   }
 }
 

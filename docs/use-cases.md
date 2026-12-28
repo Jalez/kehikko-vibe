@@ -76,3 +76,10 @@ Run `bun test` as in module CI. Each scenario below names a journey in its linke
 ## UC-VIBE-13 [Answer one pending decision](../behaviour/decisions.feature)
 
 The Inbox keeps each question and its options through new tasks and restarts. Reply on its own item or type a command at an empty idle Vibe prompt using the displayed code. Use `reply CODE answer`, `cancel CODE` or `supersede OLD NEW` to confirm that a newer question replaces an older one. Edited or pasted commands may be ignored. A repeated reply cannot settle another question.
+
+## UC-VIBE-14 [See when a conversation is out of usage](../behaviour/usage.feature)
+
+- Only the conversation whose payment was refused is out of usage, for fifteen minutes
+- A later answer ends the limit, whatever order the turns are saved in
+- Any other failure is not a usage limit
+- A turn with no readable time says nothing

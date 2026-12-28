@@ -35,7 +35,8 @@ export class VibeWorld implements PlacesWorld {
   opened?: string
   private readonly made: string[] = []
   private readonly ids = new Map<string, string>()
-  private readonly undo: (() => void)[] = []
+  /** What is put back when the scenario ends. */
+  readonly undo: (() => void)[] = []
   private n = 0
   readonly project: string
   private readonly runs: Runs

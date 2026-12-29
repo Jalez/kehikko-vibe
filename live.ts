@@ -697,7 +697,9 @@ export class Runs extends TitledRuns<Run, Places, Context, GuardAnswer | typeof 
   }
 
   protected async launchSession(projectPath: string, id: string, reservedToken: string | undefined, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
-    const launch = await foregroundLaunch(projectPath, id, asked, {
+    // Vibe reports its permanent id after launch. Only follow the exact alias we learned.
+    const learned = asked.session && learnedSession(asked.session)
+    const launch = await foregroundLaunch(projectPath, id, learned ? { ...asked, session: learned } : asked, {
       ...this.launchOptions(asked.prepare), runs: this, program: this.program, checkFolder, readsOnly,
       missingMode: "it has no --disabled-tools",
     })

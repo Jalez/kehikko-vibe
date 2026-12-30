@@ -7,6 +7,7 @@ import { view } from './sessionListing.ts'
 
 export type { Rpc } from 'kehikot-agent-kit/serve/session-tools'
 export const mcp = sessionTools(view, theRuns, manifest, protocol, WHERE, {
+  messaging: { host: process.env.KEHIKOT_HOST, door: process.env.KEHIKOT_MESSAGE_DOOR },
   adopt: manifest.ADOPT,
   reportsWaiting: false,
   guard: { scope: 'tools', blocked: token => theRuns().switchedToken(token), message: 'Return to the original conversation before using its tools.' },
